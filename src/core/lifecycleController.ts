@@ -11,8 +11,7 @@ import { FastFilter } from '../services/fastFilter.js';
 import { Scorer } from '../services/scorer.js';
 import { ClipPlanner } from '../services/clipPlanner.js';
 import { VideoCutter } from '../services/videoCutter.js';
-import { VisualSieveService } from '../services/visualSieve.js';
-import { MultimodalTagger } from '../services/multimodalTagger.js';
+import { ProcessingMode } from '../core/types.js';
 
 export class LifecycleController {
   constructor(
@@ -26,8 +25,6 @@ export class LifecycleController {
     private scorer: Scorer,
     private clipPlanner: ClipPlanner,
     private videoCutter: VideoCutter,
-    private visualSieve: VisualSieveService,
-    private multimodalTagger: MultimodalTagger
   ) {}
 
   async runJob(jobId: string, videoPath: string, outputDir: string): Promise<void> {
@@ -35,6 +32,7 @@ export class LifecycleController {
     if (!job) {
       throw new Error(`Job ${jobId} not found.`);
     }
+    const mode: ProcessingMode = job.mode ?? 'TURBO';
 
     const tempDir = path.join('temp', jobId);
     const transcriptPath = path.join(outputDir, 'transcript.json');
@@ -60,24 +58,25 @@ export class LifecycleController {
 
       await this.transcriptionService.verifyEnvironment();
 
-      let ollamaAvailable = false;
-      try {
-        await this.multimodalTagger.verifyEnvironment();
-        ollamaAvailable = true;
-      } catch (e: any) {
-        console.warn(`[LifecycleController] Ollama not available — visual tagging disabled. (${e.message})`);
-      }
-
       if (this.checkCancelled(jobId)) return;
       await this.step(jobId, 'Loading Whisper for transcription', 10);
       await this.modelManager.loadModel('Whisper');
 
       if (this.checkCancelled(jobId)) return;
-      await this.step(jobId, 'Transcribing audio and analyzing energy & scene changes in parallel...', 30);
-      const [transcript, energyMap, sceneChanges] = await Promise.all([
-        this.transcriptionService.transcribe(videoPath),
+      await this.step(jobId, 'Transcribing audio and analyzing energy...', 30);
+      const [transcript, energyMap] = await Promise.all([
+        this.transcriptionService.transcribe(videoPath, {
+          mode,
+          onProgress: (event) => {
+            const percent = event.totalChunks > 0 ? Math.round((event.chunk / event.totalChunks) * 100) : 0;
+            const progress = 30 + Math.min(8, Math.round(percent * 0.08));
+            this.jobManager.updateJob(jobId, {
+              currentStep: `Transcribing chunk ${event.chunk}/${event.totalChunks} with ${event.model} (${percent}%)`,
+              progress,
+            });
+          },
+        }),
         this.audioAnalyzer.analyzeAndSave(videoPath, audioPath, energyMapPath),
-        this.visualSieve.detectSceneChanges(videoPath),
       ]);
 
       console.log(`Transcription completed. Found ${transcript.length} segments.`);
@@ -88,25 +87,15 @@ export class LifecycleController {
       await this.step(jobId, 'Segmenting transcript...', 38);
       const segments = this.segmenter.splitAndSave(transcript, segmentsPath);
 
-      await this.step(jobId, 'Extracting frames for visual analysis...', 40);
-      const frames = await this.visualSieve.extractFrames(videoPath, segments, sceneChanges, jobId);
-
-      const enrichedSegments = await Promise.all(segments.map(async (segment) => {
+      const enrichedSegments = segments.map((segment) => {
         const energy = this.audioAnalyzer.getEnergyForSegment(segment, energyMap);
-        const visuals = ollamaAvailable
-          ? await this.multimodalTagger.tagFrames(segment.index, frames)
-          : { scene_changes: 0, tags: [], dominant_emotion: 'unknown' };
 
         return {
           ...segment,
           energy: energy.energy,
           energyType: energy.type,
-          visual_cues: {
-            ...visuals,
-            scene_changes: this.visualSieve.getSceneChangeCount(segment, sceneChanges),
-          },
         };
-      }));
+      });
 
       fs.writeFileSync(segmentsPath, JSON.stringify(enrichedSegments, null, 2));
       this.jobManager.updateJob(jobId, {
@@ -120,7 +109,7 @@ export class LifecycleController {
       if (this.checkCancelled(jobId)) return;
       await this.step(jobId, 'Filtering top segments...', 48);
       const filteredSegments = this.fastFilter.filterSegments(enrichedSegments, energyMap);
-      console.log(`[FastFilter] ${enrichedSegments.length} segments → ${filteredSegments.length} after filter`);
+      console.log(`[FastFilter] ${enrichedSegments.length} segments -> ${filteredSegments.length} after filter`);
 
       if (this.checkCancelled(jobId)) return;
       await this.step(jobId, 'Loading Gemma for scoring', 50);
@@ -128,12 +117,12 @@ export class LifecycleController {
 
       if (this.checkCancelled(jobId)) return;
       await this.step(jobId, 'Scoring transcription content...', 70);
-      console.log(`[Lifecycle] Scoring ${filteredSegments.length} segments with visual context...`);
+      console.log(`[Lifecycle] Scoring ${filteredSegments.length} segments...`);
       let segmentScores;
       try {
         segmentScores = await this.scorer.scoreAll(filteredSegments);
       } catch (e: any) {
-        console.warn(`[LifecycleController] LLM scoring unavailable — using energy-based fallback scores. (${e.message})`);
+        console.warn(`[LifecycleController] LLM scoring unavailable - using energy-based fallback scores. (${e.message})`);
         segmentScores = filteredSegments.map(seg => ({
           ...seg,
           score: seg.energy ?? 5,
@@ -172,7 +161,7 @@ export class LifecycleController {
       await this.step(jobId, 'Rendering final clips...', 95);
 
       const jobData = this.jobManager.getJob(jobId);
-      const limit = pLimit(2); // Only render 2 clips concurrently to avoid resource exhaustion
+      const limit = pLimit(2);
       const finalClipsPromises = clips.map((clip, i) =>
         limit(async () => {
           const clipId = `${jobId}_clip_${i}`;
@@ -182,11 +171,11 @@ export class LifecycleController {
           } catch (e: any) {
             console.error(`Failed to render clip ${i} (ID: ${clipId}): ${e.message}`);
             if (e.message.includes('Rendering failed')) {
-               console.error(`Detailed FFmpeg Error: ${e.message}`);
+              console.error(`Detailed FFmpeg Error: ${e.message}`);
             }
             return null;
           }
-        })
+        }),
       );
 
       const finalClips = (await Promise.all(finalClipsPromises)).filter(path => path !== null);
@@ -218,7 +207,7 @@ export class LifecycleController {
       console.log(`Job ${jobId} cancellation detected. Stopping pipeline.`);
       this.jobManager.updateJob(jobId, {
         status: 'failed',
-        currentStep: 'Cancelled'
+        currentStep: 'Cancelled',
       });
       return true;
     }

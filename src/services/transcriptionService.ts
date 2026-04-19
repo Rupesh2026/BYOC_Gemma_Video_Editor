@@ -1,5 +1,6 @@
 import path from "path";
 import { spawn } from "child_process";
+import { ProcessingMode } from "../core/types.js";
 
 export interface TranscriptSegment {
   start: number;
@@ -13,11 +14,32 @@ interface PythonCommand {
   label: string;
 }
 
+interface TranscriptionProgressEvent {
+  chunk: number;
+  totalChunks: number;
+  secondsProcessed: number;
+  totalSeconds: number;
+  model: string;
+}
+
+export interface TranscriptionOptions {
+  mode?: ProcessingMode;
+  onProgress?: (event: TranscriptionProgressEvent) => void;
+}
+
 const PYTHON_CANDIDATES: PythonCommand[] = [
   { executable: "python", args: [], label: "python" },
   { executable: "py", args: ["-3"], label: "py -3" },
   { executable: "py", args: [], label: "py" },
 ];
+
+function getModelForMode(mode: ProcessingMode): string {
+  return mode === "SILENT" ? "base" : "tiny";
+}
+
+function getChunkSecondsForMode(mode: ProcessingMode): number {
+  return mode === "SILENT" ? 900 : 300;
+}
 
 export class TranscriptionService {
   private resolvedPython: PythonCommand | null = null;
@@ -26,13 +48,25 @@ export class TranscriptionService {
     await this.resolvePythonCommand();
   }
 
-  async transcribe(videoPath: string): Promise<TranscriptSegment[]> {
+  async transcribe(videoPath: string, options: TranscriptionOptions = {}): Promise<TranscriptSegment[]> {
     const python = await this.resolvePythonCommand();
     const scriptPath = path.resolve("scripts", "transcribe.py");
+    const mode = options.mode ?? "TURBO";
     const output = await this.runProcess(
       python.executable,
-      [...python.args, scriptPath, videoPath],
+      [
+        ...python.args,
+        scriptPath,
+        videoPath,
+        "--mode",
+        mode,
+        "--model",
+        getModelForMode(mode),
+        "--chunk-seconds",
+        getChunkSecondsForMode(mode).toString(),
+      ],
       `transcription via ${python.label}`,
+      options.onProgress,
     );
 
     try {
@@ -71,7 +105,12 @@ export class TranscriptionService {
     );
   }
 
-  private runProcess(executable: string, args: string[], label: string): Promise<string> {
+  private runProcess(
+    executable: string,
+    args: string[],
+    label: string,
+    onProgress?: (event: TranscriptionProgressEvent) => void,
+  ): Promise<string> {
     return new Promise((resolve, reject) => {
       const process = spawn(executable, args);
 
@@ -83,7 +122,25 @@ export class TranscriptionService {
       });
 
       process.stderr.on("data", (chunk) => {
-        stderr += chunk.toString();
+        const text = chunk.toString();
+        stderr += text;
+
+        if (!onProgress) {
+          return;
+        }
+
+        for (const line of text.split(/\r?\n/)) {
+          if (!line.startsWith("PROGRESS ")) {
+            continue;
+          }
+
+          try {
+            const payload = JSON.parse(line.slice("PROGRESS ".length)) as TranscriptionProgressEvent;
+            onProgress(payload);
+          } catch {
+            // Ignore malformed progress lines and keep the transcription process running.
+          }
+        }
       });
 
       process.on("error", (error: NodeJS.ErrnoException) => {

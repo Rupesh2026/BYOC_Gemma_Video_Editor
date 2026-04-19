@@ -1,6 +1,6 @@
 import * as os from 'os';
 import { execSync } from 'child_process';
-import { SystemProfile, ThermalState } from '../core/types.js';
+import { ProcessingMode, SystemProfile, ThermalState } from '../core/types.js';
 
 export class SysReporter {
   private getOS(): string {
@@ -38,7 +38,7 @@ export class SysReporter {
     }
   }
 
-  recommendMode(profile: SystemProfile): 'TURBO' | 'SILENT' {
+  recommendMode(profile: SystemProfile): ProcessingMode {
     if (profile.thermalState === 'critical' || profile.thermalState === 'serious') {
       return 'SILENT';
     }

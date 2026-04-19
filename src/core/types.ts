@@ -1,6 +1,7 @@
 export type JobStatus = 'pending' | 'running' | 'completed' | 'failed';
 
 export type ThermalState = 'nominal' | 'serious' | 'critical';
+export type ProcessingMode = 'TURBO' | 'SILENT';
 
 export interface SystemProfile {
   os: string;
@@ -16,6 +17,7 @@ export interface Job {
   progress: number; // 0-100
   currentStep: string;
   isCancelled: boolean;
+  mode?: ProcessingMode;
   inputVideoPath?: string;
   outputDir?: string;
   hardware?: SystemProfile;

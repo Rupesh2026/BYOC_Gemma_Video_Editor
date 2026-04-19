@@ -220,13 +220,7 @@ Return ONLY JSON:
 
     if (uncached.length > 0) {
       const promptSegments = uncached
-        .map(({ segment }, bi) => {
-          const visualCues = segment.visual_cues;
-          const visualStr = visualCues
-            ? ` | Visuals: ${visualCues.scene_changes} cuts, ${visualCues.tags.join(', ')}, ${visualCues.dominant_emotion}`
-            : '';
-          return `${bi + 1}. ${segment.text.slice(0, 200)}${visualStr}`;
-        })
+        .map(({ segment }, bi) => `${bi + 1}. ${segment.text.slice(0, 200)}`)
         .join("\n");
 
       const prompt = `
@@ -243,7 +237,7 @@ FEW-SHOT EXAMPLES:
 - "Pineapple on pizza ruins the crust" -> Score: 4.0 (Low stakes/hook)
 - "So then I looked at him and he laughed" -> Score: 2.0 (Low density/no hook)
 
-Evaluate the following segments (text and visual context provided):
+Evaluate the following segments:
 
 ${promptSegments}
 

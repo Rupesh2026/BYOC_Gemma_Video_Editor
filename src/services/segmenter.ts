@@ -6,12 +6,6 @@ export type TranscriptEntry = TranscriptSegment;
 
 export type SplitReason = 'silence' | 'duration' | 'end';
 
-export interface VisualCues {
-  scene_changes: number;
-  tags: string[];
-  dominant_emotion: string;
-}
-
 export interface Segment {
   index: number;
   start: number;
@@ -23,7 +17,6 @@ export interface Segment {
   entries: TranscriptEntry[];
   energy?: number;
   energyType?: EnergyType;
-  visual_cues?: VisualCues;
 }
 
 const TARGET_DURATION = 45;

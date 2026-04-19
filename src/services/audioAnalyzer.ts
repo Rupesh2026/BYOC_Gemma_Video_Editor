@@ -129,8 +129,11 @@ export class AudioAnalyzer {
       let peakEnergy = 0;
       let count = 0;
 
-      while (frameIdx < frames.length && frames[frameIdx].time < windowEnd) {
+      while (frameIdx < frames.length && (frames[frameIdx]?.time ?? Infinity) < windowEnd) {
         const f = frames[frameIdx];
+        if (!f) {
+          break;
+        }
         sumEnergy += f.energy;
         if (f.energy > peakEnergy) peakEnergy = f.energy;
         count++;

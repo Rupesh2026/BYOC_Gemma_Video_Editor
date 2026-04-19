@@ -13,8 +13,6 @@ import { LLMService } from "./services/llmService";
 import { Scorer } from "./services/scorer";
 import { ClipPlanner } from "./services/clipPlanner";
 import { VideoCutter } from "./services/videoCutter";
-import { VisualSieveService } from "./services/visualSieve";
-import { MultimodalTagger } from "./services/multimodalTagger";
 
 const INPUT_DIR = "input";
 const OUTPUT_DIR = "output";
@@ -43,8 +41,9 @@ function discoverInputVideos(argvPaths: string[]): string[] {
 async function main() {
   const sys = new SysReporter();
   const profile = sys.getSystemProfile();
+  const recommendedMode = sys.recommendMode(profile);
   console.log("System Profile:", profile);
-  console.log("Recommended Mode:", sys.recommendMode(profile));
+  console.log("Recommended Mode:", recommendedMode);
   console.log("----------------------------------");
 
   const inputVideos = discoverInputVideos(process.argv.slice(2));
@@ -75,9 +74,7 @@ async function main() {
     fastFilter,
     scorer,
     clipPlanner,
-    videoCutter,
-    new VisualSieveService(),
-    new MultimodalTagger()
+    videoCutter
   );
 
   for (const videoPath of inputVideos) {
@@ -85,6 +82,7 @@ async function main() {
     const outputDir = path.join(OUTPUT_DIR, videoName);
     const job = jobManager.createJob({
       initialStep: `Process ${path.basename(videoPath)}`,
+      mode: recommendedMode,
       hardware: profile,
       inputVideoPath: videoPath,
       outputDir,

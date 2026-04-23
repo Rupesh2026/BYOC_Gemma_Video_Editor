@@ -8,15 +8,15 @@ export class ModelManager {
     ['Llama', 4096],   // MB
   ]);
 
-  async loadModel(name: string): Promise<void> {
-    console.log(`Loading model ${name}...`);
+  async loadModel(name: string, persist: boolean = false): Promise<void> {
+    console.log(`Loading model ${name}${persist ? ' (Persistent Mode)' : ''}...`);
 
     const memoryUsage = this.models.get(name);
     if (!memoryUsage) {
       throw new Error(`Model ${name} not found in registry.`);
     }
 
-    if (this.loadedModel) {
+    if (this.loadedModel && this.loadedModel.name !== name) {
       console.log(`Currently loaded model ${this.loadedModel.name} must be unloaded first.`);
       await this.unloadModel(this.loadedModel.name);
     }
@@ -28,6 +28,7 @@ export class ModelManager {
       name,
       isLoaded: true,
       memoryUsage,
+      persist,
     };
 
     console.log(`Model ${name} loaded successfully (${memoryUsage}MB).`);
@@ -36,6 +37,11 @@ export class ModelManager {
   async unloadModel(name: string): Promise<void> {
     if (!this.loadedModel || this.loadedModel.name !== name) {
       console.log(`Model ${name} is not currently loaded.`);
+      return;
+    }
+
+    if (this.loadedModel.persist) {
+      console.log(`Model ${name} is in persistence mode. Skipping unload to avoid VRAM swap-in latency.`);
       return;
     }
 

@@ -61,6 +61,8 @@ async function main() {
   const audioAnalyzer = new AudioAnalyzer();
   const fastFilter = new FastFilter();
   const llmService = new LLMService();
+  console.log("Warming up Gemma model...");
+  await llmService.warmUp();
   const scorer = new Scorer(llmService);
   const clipPlanner = new ClipPlanner();
   const videoCutter = new VideoCutter();

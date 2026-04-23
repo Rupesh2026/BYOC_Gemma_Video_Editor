@@ -106,6 +106,13 @@ export class LifecycleController {
       await this.step(jobId, 'Unloading Whisper', 42);
       await this.modelManager.unloadModel('Whisper');
 
+      // Memory Settlement: Give the OS and GPU driver time to actually
+      // reclaim VRAM and settle page files before Gemma attempts to load.
+      console.log(`[Lifecycle] Settling memory for 5 seconds...`);
+      await new Promise(resolve => setTimeout(resolve, 5000));
+
+      if (this.checkCancelled(jobId)) return;
+
       if (this.checkCancelled(jobId)) return;
       await this.step(jobId, 'Filtering top segments...', 48);
       const filteredSegments = this.fastFilter.filterSegments(enrichedSegments, energyMap);
@@ -113,14 +120,26 @@ export class LifecycleController {
 
       if (this.checkCancelled(jobId)) return;
       await this.step(jobId, 'Loading Gemma for scoring', 50);
-      await this.modelManager.loadModel('Gemma');
+      await this.modelManager.loadModel('Gemma', true);
 
       if (this.checkCancelled(jobId)) return;
       await this.step(jobId, 'Scoring transcription content...', 70);
-      console.log(`[Lifecycle] Scoring ${filteredSegments.length} segments...`);
+      console.log(`[Lifecycle] Scoring ${filteredSegments.length} segments in chunks...`);
       let segmentScores;
       try {
-        segmentScores = await this.scorer.scoreAll(filteredSegments);
+        if (fs.existsSync(segmentScoresPath)) {
+          console.log(`[Lifecycle] Found existing scores at ${segmentScoresPath}. Attempting to reuse...`);
+          const existingScores = JSON.parse(fs.readFileSync(segmentScoresPath, 'utf8'));
+          if (Array.isArray(existingScores) && existingScores.length === filteredSegments.length) {
+            console.log(`[Lifecycle] Reusing ${existingScores.length} scores from cache.`);
+            segmentScores = existingScores;
+          } else {
+            console.log(`[Lifecycle] Cached scores invalid or mismatched. Re-scoring...`);
+            segmentScores = await this.scorer.scoreAll(filteredSegments);
+          }
+        } else {
+          segmentScores = await this.scorer.scoreAll(filteredSegments);
+        }
       } catch (e: any) {
         console.warn(`[LifecycleController] LLM scoring unavailable - using energy-based fallback scores. (${e.message})`);
         segmentScores = filteredSegments.map(seg => ({

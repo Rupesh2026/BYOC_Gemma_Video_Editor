@@ -5,13 +5,28 @@ import { Clip } from './clipPlanner';
 
 const MAX_WORDS_PER_LINE = 5;
 const FADE_OUT_MS = 300;
-const LINE_TAIL_S = 0.4; // silence buffer after last word before fade begins
+const LINE_TAIL_S = 0.4;
+
+// ASS coordinate space: PlayResX=1920, PlayResY=1080
+// Alignment 2 = bottom-center; Y in \move is bottom edge of text.
+// MarginV=60 → natural rest position Y = 1080 - 60 = 1020
+const TEXT_REST_Y = 1020;
+const TEXT_CENTER_X = 960;
 
 interface Word {
   word: string;
   start: number;
   end: number;
 }
+
+interface Chunk {
+  words: Word[];
+  lineStart: number;
+  lineEnd: number;
+}
+
+type MotionStyle = 'slide' | 'pop' | 'slide-pop';
+const MOTION_CYCLE: MotionStyle[] = ['slide', 'pop', 'slide-pop'];
 
 export class SubtitleService {
   private formatAssTime(seconds: number): string {
@@ -22,7 +37,7 @@ export class SubtitleService {
     const totalM = Math.floor(totalS / 60);
     const m = totalM % 60;
     const h = Math.floor(totalM / 60);
-    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '00')}.${String(cs).padStart(2, '0')}`;
   }
 
   private buildHeader(): string {
@@ -36,7 +51,6 @@ export class SubtitleService {
       '',
       '[V4+ Styles]',
       'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-      // PrimaryColour=yellow (active/spoken), SecondaryColour=white (upcoming), bold, bottom-center
       'Style: Default,Arial,65,&H0000FFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,10,10,60,1',
       '',
       '[Events]',
@@ -44,19 +58,34 @@ export class SubtitleService {
     ].join('\n');
   }
 
-  private buildKaraokeText(chunk: Word[]): string {
-    // \fad(0, N) fades the whole line out over N ms at the end.
-    // \kf<cs> before each word: fill sweeps left→right over <cs> centiseconds.
-    // Duration for word[i] = time until word[i+1] starts (includes inter-word gap).
-    // Last word uses its own duration so the fill completes cleanly.
-    const tags = chunk.map((w, i) => {
+  private buildMotionTags(chunkIndex: number): string {
+    const style = MOTION_CYCLE[chunkIndex % MOTION_CYCLE.length]!;
+    const fad = `\\fad(0,${FADE_OUT_MS})`;
+
+    switch (style) {
+      case 'slide':
+        // Slide up 28px over first 220ms
+        return `{\\move(${TEXT_CENTER_X},${TEXT_REST_Y + 28},${TEXT_CENTER_X},${TEXT_REST_Y},0,220)${fad}}`;
+
+      case 'pop':
+        // Scale 120% → 100% over 280ms
+        return `{\\t(0,120,\\fscx120\\fscy120)\\t(120,280,\\fscx100\\fscy100)${fad}}`;
+
+      case 'slide-pop':
+        // Slide up 18px + subtle scale pulse
+        return `{\\move(${TEXT_CENTER_X},${TEXT_REST_Y + 18},${TEXT_CENTER_X},${TEXT_REST_Y},0,180)\\t(0,100,\\fscx110\\fscy110)\\t(100,260,\\fscx100\\fscy100)${fad}}`;
+    }
+  }
+
+  private buildKaraokeWords(chunk: Word[]): string {
+    // \kf<cs> before each word: yellow fill sweeps left→right over <cs> centiseconds.
+    return chunk.map((w, i) => {
       const next = chunk[i + 1];
       const durationCs = next
         ? Math.max(1, Math.round((next.start - w.start) * 100))
         : Math.max(1, Math.round((w.end - w.start) * 100));
       return `{\\kf${durationCs}}${w.word.trim()}`;
-    });
-    return `{\\fad(0,${FADE_OUT_MS})}` + tags.join(' ');
+    }).join(' ');
   }
 
   generateClipASS(transcript: TranscriptSegment[], clip: Clip, assPath: string): void {
@@ -77,7 +106,6 @@ export class SubtitleService {
           });
         }
       } else {
-        // No word timestamps: treat whole segment as one display unit
         allWords.push({
           word: entry.text.trim(),
           start: Math.max(0, entry.start - clip.start),
@@ -86,21 +114,38 @@ export class SubtitleService {
       }
     }
 
+    // Build chunks
+    const chunks: Chunk[] = [];
+    for (let i = 0; i < allWords.length; i += MAX_WORDS_PER_LINE) {
+      const words = allWords.slice(i, i + MAX_WORDS_PER_LINE);
+      const first = words[0];
+      const last = words[words.length - 1];
+      if (!first || !last) continue;
+      chunks.push({
+        words,
+        lineStart: first.start,
+        lineEnd: last.end + LINE_TAIL_S,
+      });
+    }
+
+    // Clamp each chunk's end to next chunk's start — prevents overlapping dialogue lines
+    for (let i = 0; i < chunks.length - 1; i++) {
+      const next = chunks[i + 1]!;
+      chunks[i]!.lineEnd = Math.min(chunks[i]!.lineEnd, next.lineStart - 0.01);
+    }
+
     const lines = [this.buildHeader()];
     let cueCount = 0;
 
-    for (let i = 0; i < allWords.length; i += MAX_WORDS_PER_LINE) {
-      const chunk = allWords.slice(i, i + MAX_WORDS_PER_LINE);
-      const first = chunk[0];
-      const last = chunk[chunk.length - 1];
-      if (!first || !last) continue;
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i]!;
+      if (chunk.lineEnd <= chunk.lineStart) continue;
 
-      const lineStart = first.start;
-      const lineEnd = last.end + LINE_TAIL_S;
-      if (lineEnd <= lineStart) continue;
+      const motionTags = this.buildMotionTags(i);
+      const karaokeText = this.buildKaraokeWords(chunk.words);
 
       lines.push(
-        `Dialogue: 0,${this.formatAssTime(lineStart)},${this.formatAssTime(lineEnd)},Default,,0,0,0,,${this.buildKaraokeText(chunk)}`,
+        `Dialogue: 0,${this.formatAssTime(chunk.lineStart)},${this.formatAssTime(chunk.lineEnd)},Default,,0,0,0,,${motionTags}${karaokeText}`,
       );
       cueCount++;
     }

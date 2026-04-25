@@ -12,10 +12,12 @@ import { Scorer } from '../services/scorer.js';
 import { ClipPlanner } from '../services/clipPlanner.js';
 import { VideoCutter } from '../services/videoCutter.js';
 import { SubtitleService } from '../services/subtitleService';
+import { AudioCleanupService } from '../services/audioCleanupService.js';
 import { ProcessingMode } from '../core/types.js';
 
 export class LifecycleController {
   private readonly subtitleService = new SubtitleService();
+  private readonly audioCleanupService = new AudioCleanupService();
 
   constructor(
     private jobManager: JobManager,
@@ -199,7 +201,9 @@ export class LifecycleController {
           const clipId = `${jobId}_clip_${i}`;
           console.log(`Rendering clip ${i + 1}/${clips.length} (Start: ${clip.start}s, Duration: ${clip.duration}s)...`);
           try {
-            return await this.renderer.process(videoPath, clipId, jobData?.hardware, clip.start, clip.duration, outputDir, clip.assPath);
+            const rendered = await this.renderer.process(videoPath, clipId, jobData?.hardware, clip.start, clip.duration, outputDir, clip.assPath);
+            const cleanedPath = rendered.replace(/_output\.mp4$/, '_clean.mp4');
+            return await this.audioCleanupService.cleanClip(rendered, transcript, clip, cleanedPath);
           } catch (e: any) {
             console.error(`Failed to render clip ${i} (ID: ${clipId}): ${e.message}`);
             if (e.message.includes('Rendering failed')) {

@@ -28,6 +28,7 @@ export interface Model {
   name: string;
   isLoaded: boolean;
   memoryUsage: number;
+  persist?: boolean;
 }
 
 export interface LifecycleController {

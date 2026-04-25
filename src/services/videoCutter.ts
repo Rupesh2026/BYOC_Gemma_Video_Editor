@@ -10,6 +10,7 @@ export class VideoCutter {
       '-ss', clip.start.toString(),
       '-to', clip.end.toString(),
       '-i', videoPath,
+      ...(clip.assPath ? ['-vf', `ass=${clip.assPath.replace(/\\/g, '/')}`] : []),
       '-c:v', 'libx264',
       '-preset', 'ultrafast',
       '-crf', '28',

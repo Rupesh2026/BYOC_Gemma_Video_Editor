@@ -106,13 +106,25 @@ def main() -> None:
                 chunk_path,
                 beam_size=beam_size,
                 vad_filter=True,
+                word_timestamps=True,
             )
 
             for segment in segments:
+                words = []
+                if segment.words:
+                    words = [
+                        {
+                            "word": w.word,
+                            "start": round(w.start + start, 3),
+                            "end": round(w.end + start, 3),
+                        }
+                        for w in segment.words
+                    ]
                 results.append({
                     "start": round(segment.start + start, 3),
                     "end": round(segment.end + start, 3),
                     "text": segment.text.strip(),
+                    "words": words,
                 })
 
     print(json.dumps(results))

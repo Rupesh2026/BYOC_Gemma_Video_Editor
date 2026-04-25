@@ -11,6 +11,10 @@ export interface ScoredSegment extends Segment {
 export class Scorer {
   constructor(private readonly llm: LLMService = new LLMService()) {}
 
+  async warmUp(): Promise<void> {
+    await this.llm.warmUp();
+  }
+
   async scoreAll(segments: Segment[]): Promise<ScoredSegment[]> {
     console.log(`[Scorer] Scoring ${segments.length} segments with Gemma...`);
     const batchSize = 30;

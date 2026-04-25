@@ -152,7 +152,7 @@ export class LLMService {
 
   private async generate(prompt: string, retryCount = 0): Promise<string> {
     const isRetry = retryCount > 0;
-    const timeoutMs = isRetry ? 240000 : 300000; // 4 mins for retry, 5 mins for first attempt
+    const timeoutMs = isRetry ? 300000 : 600000; // 5 mins for retry, 10 mins for first attempt (accommodates cold Gemma reload)
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -167,7 +167,7 @@ export class LLMService {
           model: this.model,
           prompt,
           stream: false,
-          keep_alive: "5m",
+          keep_alive: "30m",
         }),
       });
 
@@ -293,6 +293,7 @@ Return ONLY a JSON array:
 
         for (let bi = 0; bi < chunk.length; bi++) {
           const entry = chunk[bi];
+          if (!entry) continue;
           const { segment, index } = entry;
           const key = segment.text.slice(0, 200);
           const evaluation = batchResults.find((r) => r.id === bi + 1) ?? { id: bi + 1, score: 5, reason: "fallback" };

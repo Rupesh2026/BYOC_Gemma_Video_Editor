@@ -11,9 +11,12 @@ import { FastFilter } from '../services/fastFilter.js';
 import { Scorer } from '../services/scorer.js';
 import { ClipPlanner } from '../services/clipPlanner.js';
 import { VideoCutter } from '../services/videoCutter.js';
+import { SubtitleService } from '../services/subtitleService';
 import { ProcessingMode } from '../core/types.js';
 
 export class LifecycleController {
+  private readonly subtitleService = new SubtitleService();
+
   constructor(
     private jobManager: JobManager,
     private modelManager: ModelManager,
@@ -121,6 +124,7 @@ export class LifecycleController {
       if (this.checkCancelled(jobId)) return;
       await this.step(jobId, 'Loading Gemma for scoring', 50);
       await this.modelManager.loadModel('Gemma', true);
+      await this.scorer.warmUp();
 
       if (this.checkCancelled(jobId)) return;
       await this.step(jobId, 'Scoring transcription content...', 70);
@@ -164,6 +168,15 @@ export class LifecycleController {
       });
 
       if (this.checkCancelled(jobId)) return;
+      await this.step(jobId, 'Generating subtitles...', 83);
+      fs.mkdirSync(clipsOutputDir, { recursive: true });
+      clips.forEach((clip, i) => {
+        const assPath = path.join(clipsOutputDir, `clip_${i}.ass`);
+        this.subtitleService.generateClipASS(transcript, clip, assPath);
+        clip.assPath = assPath;
+      });
+
+      if (this.checkCancelled(jobId)) return;
       await this.step(jobId, 'Cutting preview clips...', 85);
       const files = await this.videoCutter.cutClips(videoPath, clips, clipsOutputDir);
       fs.writeFileSync(clipFilesPath, JSON.stringify(files, null, 2));
@@ -186,7 +199,7 @@ export class LifecycleController {
           const clipId = `${jobId}_clip_${i}`;
           console.log(`Rendering clip ${i + 1}/${clips.length} (Start: ${clip.start}s, Duration: ${clip.duration}s)...`);
           try {
-            return await this.renderer.process(videoPath, clipId, jobData?.hardware, clip.start, clip.duration, outputDir);
+            return await this.renderer.process(videoPath, clipId, jobData?.hardware, clip.start, clip.duration, outputDir, clip.assPath);
           } catch (e: any) {
             console.error(`Failed to render clip ${i} (ID: ${clipId}): ${e.message}`);
             if (e.message.includes('Rendering failed')) {

@@ -4,6 +4,7 @@ export interface Clip {
   start: number;
   end: number;
   duration: number;
+  assPath?: string;
 }
 
 const TOP_K = 5;

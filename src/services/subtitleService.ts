@@ -29,8 +29,8 @@ export const PORTRAIT_FORMAT: SubtitleFormat = {
   playResX: 1080,
   playResY: 1920,
   fontSize: 55,
-  marginV: 120,
-  textRestY: 1800,
+  marginV: 350,
+  textRestY: 1550,
   textCenterX: 540,
 };
 

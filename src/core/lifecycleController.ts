@@ -16,6 +16,7 @@ import { AudioCleanupService } from '../services/audioCleanupService.js';
 import { ReelsRenderer } from '../services/reelsRenderer.js';
 import { WebcamDetector } from '../services/webcamDetector.js';
 import { ProcessingMode, OutputMode, SourceType } from '../core/types.js';
+import { pipelineEvents } from '../core/pipelineEvents.js';
 
 export class LifecycleController {
   private readonly subtitleService = new SubtitleService();
@@ -40,7 +41,6 @@ export class LifecycleController {
 
   async runJob(jobId: string, videoPath: string, outputDir: string): Promise<void> {
     this.stepTimings = [];
-    const jobStartMs = Date.now();
 
     const job = this.jobManager.getJob(jobId);
     if (!job) {
@@ -72,114 +72,142 @@ export class LifecycleController {
       });
       console.log(`Pipeline started for job ${jobId} on ${videoPath}`);
 
-      await this.transcriptionService.verifyEnvironment();
+      // ── Cache tier checks ────────────────────────────────────────────────
+      const clipsReady = fs.existsSync(plannedClipsPath) && fs.existsSync(transcriptPath);
+      const transcriptReady = !clipsReady && fs.existsSync(transcriptPath) && fs.existsSync(energyMapPath);
 
-      if (this.checkCancelled(jobId)) return;
-      await this.step(jobId, 'Loading Whisper for transcription', 10);
-      await this.modelManager.loadModel('Whisper');
+      let transcript: any[];
+      let clips: any[];
 
-      if (this.checkCancelled(jobId)) return;
-      await this.step(jobId, 'Transcribing audio and analyzing energy...', 30);
-      const [transcript, energyMap] = await Promise.all([
-        this.transcriptionService.transcribe(videoPath, {
-          mode,
-          onProgress: (event) => {
-            const percent = event.totalChunks > 0 ? Math.round((event.chunk / event.totalChunks) * 100) : 0;
-            const progress = 30 + Math.min(8, Math.round(percent * 0.08));
-            this.jobManager.updateJob(jobId, {
-              currentStep: `Transcribing chunk ${event.chunk}/${event.totalChunks} with ${event.model} (${percent}%)`,
-              progress,
-            });
-          },
-        }),
-        this.audioAnalyzer.analyzeAndSave(videoPath, audioPath, energyMapPath),
-      ]);
+      if (clipsReady) {
+        // ── TIER 1: clips already planned ───────────────────────────────────
+        transcript = JSON.parse(fs.readFileSync(transcriptPath, 'utf8'));
+        clips = JSON.parse(fs.readFileSync(plannedClipsPath, 'utf8'));
+        console.log(`[Lifecycle] Cache hit — ${clips.length} planned clips + transcript found. Skipping transcription and scoring.`);
+        await this.step(jobId, 'Loaded from cache — skipping to render', 80);
 
-      console.log(`Transcription completed. Found ${transcript.length} segments.`);
-      fs.writeFileSync(transcriptPath, JSON.stringify(transcript, null, 2));
-      console.log(`Transcript saved to ${transcriptPath}`);
+      } else {
+        // ── TIER 2 or FULL: build clips from scratch (or partial cache) ─────
+        let energyMap: any;
 
-      if (this.checkCancelled(jobId)) return;
-      await this.step(jobId, 'Segmenting transcript...', 38);
-      const segments = this.segmenter.splitAndSave(transcript, segmentsPath);
-
-      const enrichedSegments = segments.map((segment) => {
-        const energy = this.audioAnalyzer.getEnergyForSegment(segment, energyMap);
-
-        return {
-          ...segment,
-          energy: energy.energy,
-          energyType: energy.type,
-        };
-      });
-
-      fs.writeFileSync(segmentsPath, JSON.stringify(enrichedSegments, null, 2));
-      this.jobManager.updateJob(jobId, {
-        artifacts: { ...(this.jobManager.getJob(jobId)?.artifacts ?? {}), transcript, segments: enrichedSegments, energyMap },
-      });
-
-      if (this.checkCancelled(jobId)) return;
-      await this.step(jobId, 'Unloading Whisper', 42);
-      await this.modelManager.unloadModel('Whisper');
-
-      // Memory Settlement: Give the OS and GPU driver time to actually
-      // reclaim VRAM and settle page files before Gemma attempts to load.
-      console.log(`[Lifecycle] Settling memory for 5 seconds...`);
-      await new Promise(resolve => setTimeout(resolve, 5000));
-
-      if (this.checkCancelled(jobId)) return;
-
-      if (this.checkCancelled(jobId)) return;
-      await this.step(jobId, 'Filtering top segments...', 48);
-      const filteredSegments = this.fastFilter.filterSegments(enrichedSegments, energyMap);
-      console.log(`[FastFilter] ${enrichedSegments.length} segments -> ${filteredSegments.length} after filter`);
-
-      if (this.checkCancelled(jobId)) return;
-      await this.step(jobId, 'Loading Gemma for scoring', 50);
-      await this.modelManager.loadModel('Gemma', true);
-      await this.scorer.warmUp();
-
-      if (this.checkCancelled(jobId)) return;
-      await this.step(jobId, 'Scoring transcription content...', 70);
-      console.log(`[Lifecycle] Scoring ${filteredSegments.length} segments in chunks...`);
-      let segmentScores;
-      try {
-        if (fs.existsSync(segmentScoresPath)) {
-          console.log(`[Lifecycle] Found existing scores at ${segmentScoresPath}. Attempting to reuse...`);
-          const existingScores = JSON.parse(fs.readFileSync(segmentScoresPath, 'utf8'));
-          if (Array.isArray(existingScores) && existingScores.length === filteredSegments.length) {
-            console.log(`[Lifecycle] Reusing ${existingScores.length} scores from cache.`);
-            segmentScores = existingScores;
-          } else {
-            console.log(`[Lifecycle] Cached scores invalid or mismatched. Re-scoring...`);
-            segmentScores = await this.scorer.scoreAll(filteredSegments);
-          }
+        if (transcriptReady) {
+          // Transcript + energy already on disk — skip Whisper entirely
+          transcript = JSON.parse(fs.readFileSync(transcriptPath, 'utf8'));
+          energyMap = JSON.parse(fs.readFileSync(energyMapPath, 'utf8'));
+          console.log(`[Lifecycle] Transcript + energy cached (${transcript.length} segments). Skipping transcription.`);
+          await this.step(jobId, 'Loaded transcript from cache', 38);
         } else {
-          segmentScores = await this.scorer.scoreAll(filteredSegments);
+          // ── FULL: run Whisper + audio analysis ───────────────────────────
+          await this.transcriptionService.verifyEnvironment();
+
+          if (this.checkCancelled(jobId)) return;
+          await this.step(jobId, 'Loading Whisper for transcription', 10);
+          await this.modelManager.loadModel('Whisper');
+
+          if (this.checkCancelled(jobId)) return;
+          await this.step(jobId, 'Transcribing audio and analyzing energy...', 30);
+          const [rawTranscript, rawEnergyMap] = await Promise.all([
+            this.transcriptionService.transcribe(videoPath, {
+              mode,
+              onProgress: (event) => {
+                const percent = event.totalChunks > 0 ? Math.round((event.chunk / event.totalChunks) * 100) : 0;
+                const progress = 30 + Math.min(8, Math.round(percent * 0.08));
+                this.jobManager.updateJob(jobId, {
+                  currentStep: `Transcribing chunk ${event.chunk}/${event.totalChunks} with ${event.model} (${percent}%)`,
+                  progress,
+                });
+              },
+            }),
+            this.audioAnalyzer.analyzeAndSave(videoPath, audioPath, energyMapPath),
+          ]);
+          transcript = rawTranscript;
+          energyMap = rawEnergyMap;
+
+          console.log(`Transcription completed. Found ${transcript.length} segments.`);
+          fs.writeFileSync(transcriptPath, JSON.stringify(transcript, null, 2));
+          console.log(`Transcript saved to ${transcriptPath}`);
+
+          if (this.checkCancelled(jobId)) return;
+          await this.step(jobId, 'Unloading Whisper', 42);
+          await this.modelManager.unloadModel('Whisper');
+
+          console.log(`[Lifecycle] Settling memory for 5 seconds...`);
+          await new Promise(resolve => setTimeout(resolve, 5000));
         }
-      } catch (e: any) {
-        console.warn(`[LifecycleController] LLM scoring unavailable - using energy-based fallback scores. (${e.message})`);
-        segmentScores = filteredSegments.map(seg => ({
-          ...seg,
-          score: seg.energy ?? 5,
-          reason: 'energy-based fallback',
-        }));
+
+        // Segmentation (fast, always run when building clips)
+        if (this.checkCancelled(jobId)) return;
+        await this.step(jobId, 'Segmenting transcript...', 38);
+        const segments = this.segmenter.splitAndSave(transcript, segmentsPath);
+        const enrichedSegments = segments.map((segment) => {
+          const energy = this.audioAnalyzer.getEnergyForSegment(segment, energyMap);
+          return { ...segment, energy: energy.energy, energyType: energy.type };
+        });
+        fs.writeFileSync(segmentsPath, JSON.stringify(enrichedSegments, null, 2));
+        this.jobManager.updateJob(jobId, {
+          artifacts: { ...(this.jobManager.getJob(jobId)?.artifacts ?? {}), transcript, segments: enrichedSegments, energyMap },
+        });
+
+        if (this.checkCancelled(jobId)) return;
+        await this.step(jobId, 'Filtering top segments...', 48);
+        const filteredSegments = this.fastFilter.filterSegments(enrichedSegments, energyMap);
+        console.log(`[FastFilter] ${enrichedSegments.length} segments -> ${filteredSegments.length} after filter`);
+
+        // Scoring — check cache before loading Gemma
+        let segmentScores: any;
+        let scoredFromCache = false;
+        if (fs.existsSync(segmentScoresPath)) {
+          try {
+            const cached = JSON.parse(fs.readFileSync(segmentScoresPath, 'utf8'));
+            if (Array.isArray(cached) && cached.length === filteredSegments.length) {
+              console.log(`[Lifecycle] Reusing ${cached.length} scores from cache. Skipping Gemma.`);
+              segmentScores = cached;
+              scoredFromCache = true;
+            } else {
+              console.log(`[Lifecycle] Cached scores invalid or mismatched. Re-scoring...`);
+            }
+          } catch { /* fall through to score */ }
+        }
+
+        if (!scoredFromCache) {
+          if (this.checkCancelled(jobId)) return;
+          await this.step(jobId, 'Loading Gemma for scoring', 50);
+          await this.modelManager.loadModel('Gemma', true);
+          await this.scorer.warmUp();
+
+          if (this.checkCancelled(jobId)) return;
+          await this.step(jobId, 'Scoring transcription content...', 70);
+          console.log(`[Lifecycle] Scoring ${filteredSegments.length} segments in chunks...`);
+          try {
+            segmentScores = await this.scorer.scoreAll(filteredSegments);
+          } catch (e: any) {
+            console.warn(`[LifecycleController] LLM scoring unavailable — using energy-based fallback. (${e.message})`);
+            segmentScores = filteredSegments.map(seg => ({
+              ...seg,
+              score: seg.energy ?? 5,
+              reason: 'energy-based fallback',
+            }));
+          }
+          fs.writeFileSync(segmentScoresPath, JSON.stringify(segmentScores, null, 2));
+
+          await this.step(jobId, 'Unloading Gemma', 90);
+          await this.modelManager.unloadModel('Gemma');
+        }
+
+        this.jobManager.updateJob(jobId, {
+          artifacts: { ...(this.jobManager.getJob(jobId)?.artifacts ?? {}), segmentScores },
+        });
+
+        if (this.checkCancelled(jobId)) return;
+        await this.step(jobId, 'Selecting clips...', 80);
+        clips = this.clipPlanner.planClips(segmentScores);
+        fs.writeFileSync(plannedClipsPath, JSON.stringify(clips, null, 2));
+        this.jobManager.updateJob(jobId, {
+          artifacts: { ...(this.jobManager.getJob(jobId)?.artifacts ?? {}), clips },
+        });
       }
-      fs.writeFileSync(segmentScoresPath, JSON.stringify(segmentScores, null, 2));
 
-      this.jobManager.updateJob(jobId, {
-        artifacts: { ...(this.jobManager.getJob(jobId)?.artifacts ?? {}), segmentScores },
-      });
-
-      if (this.checkCancelled(jobId)) return;
-      await this.step(jobId, 'Selecting clips...', 80);
-      const clips = this.clipPlanner.planClips(segmentScores);
-      fs.writeFileSync(plannedClipsPath, JSON.stringify(clips, null, 2));
-
-      this.jobManager.updateJob(jobId, {
-        artifacts: { ...(this.jobManager.getJob(jobId)?.artifacts ?? {}), clips },
-      });
-
+      // ── SHARED RENDER STAGE ──────────────────────────────────────────────
       if (this.checkCancelled(jobId)) return;
       await this.step(jobId, 'Generating subtitles...', 83);
       fs.mkdirSync(clipsOutputDir, { recursive: true });
@@ -196,13 +224,16 @@ export class LifecycleController {
         }
       });
 
-      // Detect webcam corner once per video for screen-type sources
       let webcamRegion: import('../core/types.js').WebcamRegion | null = null;
       if ((outputMode === 'reels' || outputMode === 'both') && sourceType === 'screen') {
         await this.step(jobId, 'Detecting webcam region...', 84);
         webcamRegion = await this.webcamDetector.detect(videoPath);
         clips.forEach((clip) => { clip.webcamRegion = webcamRegion; });
       }
+
+      const jobData = this.jobManager.getJob(jobId);
+      const limit = pLimit(2);
+      let finalClips: string[] = [];
 
       if (outputMode !== 'reels') {
         if (this.checkCancelled(jobId)) return;
@@ -212,20 +243,9 @@ export class LifecycleController {
         this.jobManager.updateJob(jobId, {
           artifacts: { ...(this.jobManager.getJob(jobId)?.artifacts ?? {}), files },
         });
-      }
 
-      if (this.checkCancelled(jobId)) return;
-      await this.step(jobId, 'Unloading Gemma', 90);
-      await this.modelManager.unloadModel('Gemma');
-
-      const jobData = this.jobManager.getJob(jobId);
-      const limit = pLimit(2);
-      let finalClips: string[] = [];
-
-      if (outputMode !== 'reels') {
         if (this.checkCancelled(jobId)) return;
         await this.step(jobId, 'Rendering final clips...', 92);
-
         const finalClipsPromises = clips.map((clip, i) =>
           limit(async () => {
             const clipId = `${jobId}_clip_${i}`;
@@ -236,14 +256,10 @@ export class LifecycleController {
               return await this.audioCleanupService.cleanClip(rendered, transcript, clip, cleanedPath);
             } catch (e: any) {
               console.error(`Failed to render clip ${i} (ID: ${clipId}): ${e.message}`);
-              if (e.message.includes('Rendering failed')) {
-                console.error(`Detailed FFmpeg Error: ${e.message}`);
-              }
               return null;
             }
           }),
         );
-
         finalClips = (await Promise.all(finalClipsPromises)).filter((p): p is string => p !== null);
         this.jobManager.updateJob(jobId, {
           artifacts: { ...(this.jobManager.getJob(jobId)?.artifacts ?? {}), finalClips },
@@ -288,10 +304,12 @@ export class LifecycleController {
 
       this.printTimingTable();
       this.jobManager.completeJob(jobId);
+      pipelineEvents.emit('job:complete', { jobId, timings: this.stepTimings });
       console.log(`Job ${jobId} completed successfully.`);
     } catch (error: any) {
       console.error(`Job ${jobId} failed: ${error.message}`);
       this.jobManager.failJob(jobId);
+      pipelineEvents.emit('job:error', { jobId, error: error.message });
     }
   }
 
@@ -302,6 +320,7 @@ export class LifecycleController {
     this.stepTimings.push({ name: stepName, startMs: now });
     console.log(`[Step Update] ${stepName} - ${progress}%`);
     this.jobManager.updateJob(jobId, { currentStep: stepName, progress });
+    pipelineEvents.emit('job:step', { jobId, step: stepName, progress, timings: this.stepTimings });
     await this.simulateWork(500);
   }
 
@@ -328,10 +347,7 @@ export class LifecycleController {
     const job = this.jobManager.getJob(jobId);
     if (job?.isCancelled) {
       console.log(`Job ${jobId} cancellation detected. Stopping pipeline.`);
-      this.jobManager.updateJob(jobId, {
-        status: 'failed',
-        currentStep: 'Cancelled',
-      });
+      this.jobManager.updateJob(jobId, { status: 'failed', currentStep: 'Cancelled' });
       return true;
     }
     return false;

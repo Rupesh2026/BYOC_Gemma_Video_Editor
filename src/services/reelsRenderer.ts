@@ -46,27 +46,24 @@ export class ReelsRenderer {
       ? `,ass=${assPath.replace(/\\/g, '/').replace(/^([A-Za-z]):/, '$1\\:').replace(/ /g, '\\ ')}`
       : '';
 
-    if (sourceType === 'screen' && webcamRegion) {
-      const { x, y, width, height } = webcamRegion;
-      // Mask the original webcam region with black, then re-overlay it scaled + repositioned to bottom-right.
-      // Blurred background uses sigma=30 so screen content text is unreadable there.
-      return [
-        `[0:v]split=3[fg][blur][wcam_src]`,
-        `[blur]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=30[bg]`,
-        `[fg]drawbox=x=${x}:y=${y}:w=${width}:h=${height}:color=black:t=fill,scale=1080:-2[main]`,
-        `[wcam_src]crop=${width}:${height}:${x}:${y},scale=280:-2[cam]`,
-        `[bg][main]overlay=(W-w)/2:(H-h)/2[base]`,
-        `[base][cam]overlay=W-w-20:H-h-250${assFilter}[vout]`,
-      ].join(';');
+    if (sourceType === 'screen') {
+      if (webcamRegion) {
+        const { x, y, width, height } = webcamRegion;
+        // Top half (960px): screen at full 1080px width, black box over cam region, centered vertically
+        // Bottom half (960px): presenter webcam fills the slot
+        return [
+          `[0:v]split=2[screen_src][cam_src]`,
+          `[screen_src]drawbox=x=${x}:y=${y}:w=${width}:h=${height}:color=black:t=fill,scale=1080:-2,pad=1080:960:0:(960-ih)/2[screen_half]`,
+          `[cam_src]crop=${width}:${height}:${x}:${y},scale=-2:960,crop=1080:960:(iw-1080)/2:0[cam_half]`,
+          `[screen_half][cam_half]vstack=inputs=2${assFilter}[vout]`,
+        ].join(';');
+      }
+      // Screen, no webcam: scale to full 1080px width, black bars top/bottom to fill 1920
+      return `[0:v]scale=1080:-2,pad=1080:1920:0:(1920-ih)/2:black${assFilter}[vout]`;
     }
 
-    // Camera/default: blurred background fill + letterboxed content centered
-    return [
-      `[0:v]split=2[fg][blur]`,
-      `[blur]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,gblur=sigma=25[bg]`,
-      `[fg]scale=1080:-2[main]`,
-      `[bg][main]overlay=(W-w)/2:(H-h)/2${assFilter}[vout]`,
-    ].join(';');
+    // Camera/talking-head: scale to full 1080px width, black bars top/bottom
+    return `[0:v]scale=1080:-2,pad=1080:1920:0:(1920-ih)/2:black${assFilter}[vout]`;
   }
 
   async process(options: RenderOptions): Promise<string> {

@@ -2,10 +2,17 @@ import path from "path";
 import { spawn } from "child_process";
 import { ProcessingMode } from "../core/types.js";
 
+export interface WordTimestamp {
+  word: string;
+  start: number;
+  end: number;
+}
+
 export interface TranscriptSegment {
   start: number;
   end: number;
   text: string;
+  words?: WordTimestamp[];
 }
 
 interface PythonCommand {

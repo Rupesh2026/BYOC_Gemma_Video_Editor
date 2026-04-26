@@ -1,4 +1,4 @@
-import { Job, ProcessingMode, SystemProfile } from '../core/types';
+import { Job, ProcessingMode, OutputMode, SourceType, SystemProfile } from '../core/types';
 import { v4 as uuidv4 } from 'uuid';
 
 export class JobManager {
@@ -7,6 +7,8 @@ export class JobManager {
   createJob(options: {
     initialStep?: string;
     mode?: ProcessingMode;
+    outputMode?: OutputMode;
+    sourceType?: SourceType;
     hardware?: SystemProfile;
     inputVideoPath?: string;
     outputDir?: string;
@@ -19,6 +21,8 @@ export class JobManager {
       currentStep: options.initialStep || 'Initializing',
       isCancelled: false,
       ...(options.mode !== undefined && { mode: options.mode }),
+      ...(options.outputMode !== undefined && { outputMode: options.outputMode }),
+      ...(options.sourceType !== undefined && { sourceType: options.sourceType }),
       ...(options.inputVideoPath !== undefined && { inputVideoPath: options.inputVideoPath }),
       ...(options.outputDir !== undefined && { outputDir: options.outputDir }),
       ...(options.hardware !== undefined && { hardware: options.hardware }),

@@ -39,7 +39,7 @@ export class Renderer {
     }
   }
 
-  async process(videoPath: string, clipId: string, hardware: SystemProfile | undefined, startTime: number, durationSeconds: number, outputDir = 'output'): Promise<string> {
+  async process(videoPath: string, clipId: string, hardware: SystemProfile | undefined, startTime: number, durationSeconds: number, outputDir = 'output', assPath?: string): Promise<string> {
     console.log(`Rendering clip ${clipId} from ${startTime}s with duration ${durationSeconds}s...`);
 
     // 0. Pre-flight check
@@ -59,9 +59,10 @@ export class Renderer {
     // 2. Define paths
     fs.mkdirSync(outputDir, { recursive: true });
     const outputPath = path.join(outputDir, `${clipId}_output.mp4`);
+    const vfFlag = assPath ? ` -vf "ass=${assPath.replace(/\\/g, '/')}"` : '';
 
     // 3. FFmpeg Command: cut segment with dynamic duration
-    const command = `ffmpeg -ss ${startTime} -i "${videoPath}" -t ${durationSeconds} -c:v ${encoder} -preset ultrafast -c:a copy "${outputPath}" -y`;
+    const command = `ffmpeg -ss ${startTime} -i "${videoPath}" -t ${durationSeconds}${vfFlag} -c:v ${encoder} -preset ultrafast -c:a copy "${outputPath}" -y`;
 
     const maxRetries = 2;
     let lastError: any;
@@ -73,7 +74,7 @@ export class Renderer {
         }
 
         // Re-generate command in case encoder changed during retry
-        const currentCommand = `ffmpeg -ss ${startTime} -i "${videoPath}" -t ${durationSeconds} -c:v ${encoder} -preset ultrafast -c:a copy "${outputPath}" -y`;
+        const currentCommand = `ffmpeg -ss ${startTime} -i "${videoPath}" -t ${durationSeconds}${vfFlag} -c:v ${encoder} -preset ultrafast -c:a copy "${outputPath}" -y`;
         console.log(`Executing: ${currentCommand}`);
         await execPromise(currentCommand);
         return outputPath;

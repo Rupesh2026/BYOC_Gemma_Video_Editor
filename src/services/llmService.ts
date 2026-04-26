@@ -18,9 +18,10 @@ function clampScore(value: number): number {
 }
 
 export class LLMService {
-  private readonly endpoint = "http://localhost:11434/api/generate";
+  private readonly endpoint = "http://127.0.0.1:11434/api/generate";
   private readonly model = "gemma4:e2b";
   private readonly cache = new Map<string, SegmentEvaluation>();
+  private readonly MAX_BATCH_SIZE = 5;
 
   private normalizeEvaluation(value: unknown): SegmentEvaluation | null {
     if (!value || typeof value !== "object") {
@@ -149,25 +150,53 @@ export class LLMService {
     }));
   }
 
-  private async generate(prompt: string): Promise<string> {
-    const res = await fetch(this.endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: this.model,
-        prompt,
-        stream: false,
-      }),
-    });
+  private async generate(prompt: string, retryCount = 0): Promise<string> {
+    const isRetry = retryCount > 0;
+    const timeoutMs = isRetry ? 300000 : 600000; // 5 mins for retry, 10 mins for first attempt (accommodates cold Gemma reload)
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-    if (!res.ok) {
-      throw new Error(`Ollama request failed with status ${res.status}`);
+    try {
+      const res = await fetch(this.endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: this.model,
+          prompt,
+          stream: false,
+          keep_alive: "30m",
+        }),
+      });
+
+      if (!res.ok) {
+        throw new Error(`Ollama request failed with status ${res.status}`);
+      }
+
+      const data = await res.json() as OllamaGenerateResponse;
+      return data.response;
+    } catch (e: any) {
+      if (e.name === 'AbortError' && retryCount < 2) {
+        console.warn(`LLM request timed out after ${timeoutMs}ms. Retrying (${retryCount + 1}/2) with extended timeout...`);
+        await new Promise(resolve => setTimeout(resolve, 10000)); // Increased cooldown to 10s
+        return this.generate(prompt, retryCount + 1);
+      }
+      throw e;
+    } finally {
+      clearTimeout(timeoutId);
     }
+  }
 
-    const data = await res.json() as OllamaGenerateResponse;
-    return data.response;
+  async warmUp(): Promise<void> {
+    try {
+      // Use a very simple prompt to just trigger the load
+      await this.generate("hi", 0);
+      console.log("Gemma model successfully warmed up and responsive.");
+    } catch (e) {
+      console.warn("Gemma warm-up request failed, but continuing pipeline:", e);
+    }
   }
 
   async evaluateSegment(text: string): Promise<SegmentEvaluation> {
@@ -218,8 +247,19 @@ Return ONLY JSON:
       }
     }
 
-    if (uncached.length > 0) {
-      const promptSegments = uncached
+    if (uncached.length === 0) {
+      return results.map((r, i) => r ?? { id: i + 1, score: 5, reason: "fallback" });
+    }
+
+    // Chunk the uncached segments into batches of MAX_BATCH_SIZE
+    for (let i = 0; i < uncached.length; i += this.MAX_BATCH_SIZE) {
+      const chunk = uncached.slice(i, i + this.MAX_BATCH_SIZE);
+      const chunkIndex = Math.floor(i / this.MAX_BATCH_SIZE) + 1;
+      const totalChunks = Math.ceil(uncached.length / this.MAX_BATCH_SIZE);
+
+      console.log(`[LLMService] Processing scoring batch ${chunkIndex}/${totalChunks}...`);
+
+      const promptSegments = chunk
         .map(({ segment }, bi) => `${bi + 1}. ${segment.text.slice(0, 200)}`)
         .join("\n");
 
@@ -247,17 +287,25 @@ Return ONLY a JSON array:
 ]
 `;
 
-      const response = await this.generate(prompt);
-      const batchResults = this.safeParseBatch(response, uncached.length);
+      try {
+        const response = await this.generate(prompt);
+        const batchResults = this.safeParseBatch(response, chunk.length);
 
-      for (let bi = 0; bi < uncached.length; bi++) {
-        const entry = uncached[bi];
-        if (!entry) continue;
-        const { segment, index } = entry;
-        const key = segment.text.slice(0, 200);
-        const evaluation = batchResults.find((r) => r.id === bi + 1) ?? { id: bi + 1, score: 5, reason: "fallback" };
-        this.cache.set(key, { score: evaluation.score, reason: evaluation.reason });
-        results[index] = { id: index + 1, score: evaluation.score, reason: evaluation.reason };
+        for (let bi = 0; bi < chunk.length; bi++) {
+          const entry = chunk[bi];
+          if (!entry) continue;
+          const { segment, index } = entry;
+          const key = segment.text.slice(0, 200);
+          const evaluation = batchResults.find((r) => r.id === bi + 1) ?? { id: bi + 1, score: 5, reason: "fallback" };
+          this.cache.set(key, { score: evaluation.score, reason: evaluation.reason });
+          results[index] = { id: index + 1, score: evaluation.score, reason: evaluation.reason };
+        }
+      } catch (e) {
+        console.error(`[LLMService] Batch ${chunkIndex} failed:`, e);
+        // Fill this chunk with fallbacks on failure
+        for (const { index } of chunk) {
+          results[index] = { id: index + 1, score: 5, reason: "fallback (request failed)" };
+        }
       }
     }
 

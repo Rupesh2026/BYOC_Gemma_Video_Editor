@@ -1,0 +1,299 @@
+================================================================================
+  AGENTIC VIDEO INTELLIGENCE & EDITING ENGINE
+  Architecture Document
+  BYOC — Bring Your Own Computer
+================================================================================
+
+OVERVIEW
+--------
+A local-first, agentic video editing pipeline. No cloud APIs. No subscriptions.
+Every model, every encode, every inference runs on the user's own hardware.
+The system ingests long-form video (podcasts, vlogs, interviews), detects the
+highest-value moments, removes dead air and filler speech, burns in animated
+captions, and outputs polished short-form clips — entirely offline.
+
+BYOC DESIGN PHILOSOPHY
+-----------------------
+- Zero external API calls. All AI inference is local (Whisper + Gemma via Ollama).
+- Hardware-aware from boot. The pipeline detects OS, CPU cores, RAM, and GPU
+  before scheduling any work, then selects TURBO or SILENT mode accordingly.
+- Single-model-at-a-time memory discipline. Only one AI model occupies RAM at
+  any point. Whisper loads, transcribes, unloads. Gemma loads, scores, unloads.
+  This makes the system viable on machines with as little as 12 GB RAM.
+- GPU encoder with software fallback. NVENC (Windows) and Metal (macOS) are
+  probed at runtime. If CUDA is missing, FFmpeg silently falls back to libx264.
+- Cancellable, cooperative execution. A job can be stopped at any pipeline
+  checkpoint without orphaning processes or corrupting output.
+
+
+================================================================================
+  TOP-LEVEL PIPELINE
+================================================================================
+
+  input/             input/my_podcast.mp4 (or pass path on CLI)
+      |
+  [src/index.ts]     Entry point. Discovers videos, wires all services,
+      |              creates one Job per file, runs LifecycleController.
+      |
+  [SysReporter]      Reads OS / CPU cores / RAM / GPU / thermal state.
+      |              Outputs SystemProfile → recommends TURBO or SILENT mode.
+      |
+  [JobManager]       Creates Job (UUID, status 0-100%, currentStep, hardware).
+      |              All pipeline steps write progress here.
+      |
+  [LifecycleController]   Orchestrates every stage below in sequence.
+      |              Polls checkCancelled() between every step.
+      |
+      +-- STAGE 1: TRANSCRIPTION (progress 10-38%)
+      |     [ModelManager]          Loads Whisper (1024 MB slot)
+      |     [TranscriptionService]  Spawns Python / faster-whisper script
+      |     [AudioAnalyzer]         Parallel: FFmpeg astats → EnergyMap.json
+      |     [Segmenter]             Splits transcript on silence gaps
+      |     [ModelManager]          Unloads Whisper → 5s memory settle
+      |
+      +-- STAGE 2: SCORING (progress 42-80%)
+      |     [FastFilter]    Pre-filters segments by energy + viral keywords
+      |                     (top 30 candidates sent to LLM, not all segments)
+      |     [ModelManager]  Loads Gemma (2048 MB slot)
+      |     [Scorer]        Warm-up ping → batch LLM scoring via LLMService
+      |     [LLMService]    HTTP → Ollama local server (Gemma-2b)
+      |                     10 min timeout, 30 min keep_alive, retry logic
+      |     [ModelManager]  Unloads Gemma
+      |
+      +-- STAGE 3: CLIP SELECTION (progress 80-83%)
+      |     [ClipPlanner]   Top-K=5 scored segments → expand context 5s,
+      |                     payoff 25s → merge gaps ≤3s → deduplicate
+      |                     → clamp to 45-180s per clip
+      |
+      +-- STAGE 4: SUBTITLES (progress 83-85%)
+      |     [SubtitleService]  Per clip: maps word-level timestamps to ASS
+      |                        karaoke cues. Clamps chunk end to next chunk
+      |                        start (prevents overlap). Cycles 3 entrance
+      |                        animations: slide-up / pop-scale / slide+pop.
+      |                        Output: clips/clip_N.ass
+      |
+      +-- STAGE 5: PREVIEW CUT (progress 85-87%)
+      |     [VideoCutter]   FFmpeg libx264 ultrafast CRF28 per clip.
+      |                     Burns ASS subtitles if assPath present.
+      |                     Output: clips/clip_N.mp4  (preview quality)
+      |
+      +-- STAGE 6: AUDIO CLEANUP (progress 87-90%) [post-render, per clip]
+      |     [AudioCleanupService]
+      |       [FillerDetector]   Scans word timestamps → flags um/uh/er/hmm
+      |                          with ±50ms padding
+      |       [SilenceDetector]  FFmpeg silencedetect -35dB / >400ms
+      |       [EditListBuilder]  Merges cut intervals → inverts → keep list
+      |                          (min segment 300ms, 100ms tail pad)
+      |       FFmpeg trim+concat filter → re-encodes only what changed
+      |       Output: clips/clip_N_clean.mp4
+      |
+      +-- STAGE 7: FINAL RENDER (progress 90-100%)
+            [Renderer]      Probes NVENC at runtime (nvcuda.dll check).
+                            Falls back to libx264 if probe fails.
+                            Burns ASS subtitle track via -vf ass= filter.
+                            Output: output/<video_name>/<jobId>_clip_N_output.mp4
+            [AudioCleanupService]  Applied again on final rendered clip
+                            → output/<video_name>/<jobId>_clip_N_clean.mp4
+
+
+================================================================================
+  SERVICE REFERENCE
+================================================================================
+
+src/index.ts
+  Entry point. Reads argv or scans input/ directory. Wires all services.
+  Runs jobs sequentially (one video at a time).
+
+src/core/types.ts
+  Shared interfaces: Job, Model, SystemProfile, JobStatus,
+  ProcessingMode (TURBO | SILENT), ThermalState.
+
+src/core/lifecycleController.ts
+  Pipeline orchestrator. Holds refs to all services. Runs all 7 stages.
+  Cancellation via job.isCancelled checked at every checkpoint.
+  Progress updates written to JobManager at each step.
+
+src/services/sysReporter.ts
+  Reads os.platform(), os.cpus(), os.totalmem().
+  GPU: win32→NVENC, darwin→Metal, else None (heuristic, not CUDA probe).
+  Thermal: macOS only — reads kern.thermal_level via sysctl.
+  recommendMode: thermal serious/critical → SILENT regardless of GPU.
+
+src/services/jobManager.ts
+  In-memory job registry. createJob() → UUID. updateJob() / completeJob()
+  / failJob() / cancelJob(). Getter for current state.
+
+src/services/modelManager.ts
+  Single-slot model registry. Only one model loaded at a time.
+  Registry: Whisper=1024MB, Gemma=2048MB, Llama=4096MB.
+  loadModel() auto-unloads current if different model requested.
+  persist=true skips unload (avoids VRAM swap-in latency for Gemma).
+
+src/services/transcriptionService.ts
+  Spawns Python with faster-whisper. Resolves python / py -3 / py launcher.
+  Streams PROGRESS JSON lines from stderr for real-time progress updates.
+  Mode: TURBO→tiny model / 300s chunks. SILENT→base model / 900s chunks.
+
+scripts/transcribe.py
+  Python script. Uses faster-whisper with word_timestamps=True.
+  Chunks long audio to manage VRAM. Emits PROGRESS JSON to stderr.
+  Outputs JSON array of TranscriptSegment {start, end, text, words[]}.
+
+src/services/audioAnalyzer.ts
+  FFmpeg astats filter → per-window energy values.
+  Detects high-energy moments (laughter, applause, shouting).
+  Runs in parallel with transcription. Output: EnergyMap.json.
+
+src/services/segmenter.ts
+  Splits TranscriptSegment[] on silence gaps >300ms.
+  Outputs enriched Segment[] with duration, energy, energyType.
+
+src/services/fastFilter.ts
+  Pre-LLM filter. Scores segments on energy (0.5), viral keywords (0.3),
+  length 20-90s sweet spot (0.2). Drops low-energy/no-keyword segments.
+  Passes top 30 candidates to Scorer — avoids burning LLM budget on filler.
+
+src/services/llmService.ts
+  HTTP client to local Ollama server (default: localhost:11434).
+  Batch scoring with retry, deduplication, and fallback scores.
+  Timeouts: 10min first attempt, 5min retry. keep_alive: 30min.
+
+src/services/scorer.ts
+  Wraps LLMService. warmUp() pings Gemma before scoring batch.
+  scoreAll() sends enriched segments → returns ScoredSegment[] with
+  score (1-10) and reason string.
+
+src/services/clipPlanner.ts
+  Takes ScoredSegment[] → top-5 by score → expand each by context/payoff
+  → merge clips within 3s gap → deduplicate overlaps → normalize duration
+  to 45-180s range. Returns Clip[].
+
+src/services/subtitleService.ts
+  Generates ASS subtitle files with karaoke word highlighting.
+  Word timestamps from Whisper mapped to clip-relative time.
+  Chunks of 5 words per line. Overlap fix: clamps lineEnd to nextChunk.lineStart.
+  3 motion styles cycled by chunk index:
+    slide  — \move Y+28px → rest Y over 220ms
+    pop    — \fscx/y 120% → 100% over 280ms
+    slide-pop — combined 18px slide + 110% scale pulse
+
+src/services/videoCutter.ts
+  FFmpeg libx264 ultrafast CRF28. Burns ASS file via -vf ass= if present.
+  Cuts clips in parallel (Promise.all). Handles output path collisions.
+
+src/services/fillerDetector.ts
+  Scans word-level timestamps for: um, umm, uh, ah, er, hmm, hm.
+  Returns TimeInterval[] relative to clip start, padded ±50ms.
+
+src/services/silenceDetector.ts
+  Spawns FFmpeg silencedetect (noise=-35dB, duration=0.4s) on clip file.
+  Parses silence_start / silence_end from stderr. Returns TimeInterval[].
+
+src/services/editListBuilder.ts
+  Merges overlapping cut intervals → inverts to keep list.
+  100ms tail padding before each cut. Drops segments <300ms.
+
+src/services/audioCleanupService.ts
+  Orchestrates FillerDetector + SilenceDetector + EditListBuilder.
+  If nothing to cut: fs.copyFileSync (no re-encode).
+  If cuts needed: FFmpeg trim+setpts / atrim+asetpts per segment,
+  then concat=n=N:v=1:a=1 filter to stitch. Re-encodes libx264 ultrafast.
+
+src/services/renderer.ts
+  Final high-quality encode. Probes NVENC by running ffmpeg -f lavfi test.
+  h264_nvenc → libx264 fallback if nvcuda.dll missing or probe fails.
+  Accepts optional assPath → burns subtitles via -vf "ass=<path>".
+  Retries up to 2× on encode failure.
+
+
+================================================================================
+  PROCESSING MODES
+================================================================================
+
+  TURBO mode  (GPU present or ≥8 CPU cores, no thermal warning)
+    Whisper model : tiny
+    Chunk size    : 300s
+    Encoder       : h264_nvenc (GPU) or libx264 ultrafast
+    Target time   : ~2 minutes end-to-end
+
+  SILENT mode  (CPU-only, or thermal state serious/critical)
+    Whisper model : base  (more accurate, slower)
+    Chunk size    : 900s
+    Encoder       : libx264 ultrafast
+    Target time   : ~6 minutes end-to-end
+
+  Thermal override (macOS only):
+    kern.thermal_level ≥1 → SILENT, regardless of GPU availability.
+    This takes precedence over all other signals.
+
+
+================================================================================
+  MEMORY MANAGEMENT
+================================================================================
+
+  Model slot capacity:
+    Whisper : 1024 MB
+    Gemma   : 2048 MB
+    Llama   : 4096 MB  (reserved for future use)
+
+  Only one model occupies the slot at a time. Loading a new model
+  automatically evicts the current one. A 5-second OS settle delay is
+  inserted after Whisper unload before Gemma load to allow VRAM/page
+  file reclamation on constrained machines.
+
+  Gemma persist=true: skips unload during scoring batch to avoid
+  repeated VRAM swap-in latency across chunk iterations.
+
+
+================================================================================
+  OUTPUT ARTIFACTS
+================================================================================
+
+  output/<video_name>/
+    transcript.json        Raw Whisper output (all segments + word timestamps)
+    segments.json          Enriched segments with energy + energyType
+    EnergyMap.json         Per-window audio energy from FFmpeg astats
+    segmentScores.json     LLM scores (cached — reused on re-run if count matches)
+    plannedClips.json      Final clip time ranges selected by ClipPlanner
+    clipFiles.json         Paths of preview-quality cut clips
+    clips/
+      clip_N.ass           ASS karaoke subtitle file per clip
+      clip_N.mp4           Preview cut (libx264 ultrafast CRF28)
+      clip_N_clean.mp4     Preview after filler/silence removal
+    <jobId>_clip_N_output.mp4   Final render (NVENC or libx264)
+    <jobId>_clip_N_clean.mp4    Final render after audio cleanup (deliverable)
+
+
+================================================================================
+  DEPENDENCY STACK
+================================================================================
+
+  Runtime
+    Node.js + TypeScript (ts-node, nodenext modules)
+    Python 3 (faster-whisper for transcription)
+    FFmpeg (encoding, silence detection, audio analysis, subtitle burn-in)
+    Ollama (local LLM server — serves Gemma-2b)
+
+  Node packages
+    p-limit   — concurrency control for parallel clip rendering
+
+  AI Models (all run locally, no API keys)
+    faster-whisper tiny / base   — speech-to-text with word timestamps
+    Gemma 2b (via Ollama)        — segment scoring / hook strength rating
+
+  No cloud services. No telemetry. No internet required after setup.
+
+
+================================================================================
+  MODULE SYSTEM NOTE
+================================================================================
+
+  tsconfig.json uses "module": "nodenext".
+  package.json has "type": "commonjs".
+  Imports inside src/ use explicit .js extensions (ts-node maps to .ts).
+
+  CRITICAL: Never commit compiled .js/.d.ts/.js.map files into src/.
+  Stale compiled files shadow live .ts sources and silently bypass new code.
+  All compiled output goes to dist/ via tsc outDir.
+
+================================================================================

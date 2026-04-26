@@ -1,9 +1,13 @@
 import { ScoredSegment } from './scorer';
+import { WebcamRegion } from '../core/types.js';
 
 export interface Clip {
   start: number;
   end: number;
   duration: number;
+  assPath?: string;
+  reelsAssPath?: string;
+  webcamRegion?: WebcamRegion | null;
 }
 
 const TOP_K = 5;

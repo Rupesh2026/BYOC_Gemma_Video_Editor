@@ -13,6 +13,7 @@ import { LLMService } from "./services/llmService";
 import { Scorer } from "./services/scorer";
 import { ClipPlanner } from "./services/clipPlanner";
 import { VideoCutter } from "./services/videoCutter";
+import { OutputMode, SourceType } from "./core/types";
 
 const INPUT_DIR = "input";
 const OUTPUT_DIR = "output";
@@ -38,6 +39,23 @@ function discoverInputVideos(argvPaths: string[]): string[] {
     .map((filePath) => path.resolve(filePath));
 }
 
+function parseFlags(argv: string[]): { outputMode: OutputMode; sourceType: SourceType; paths: string[] } {
+  let outputMode: OutputMode = 'normal';
+  let sourceType: SourceType = 'camera';
+  const paths: string[] = [];
+
+  for (const arg of argv) {
+    if (arg === '--reels')                 { outputMode = 'reels'; }
+    else if (arg === '--both')             { outputMode = 'both'; }
+    else if (arg === '--normal')           { outputMode = 'normal'; }
+    else if (arg === '--source-type=screen') { sourceType = 'screen'; }
+    else if (arg === '--source-type=camera') { sourceType = 'camera'; }
+    else                                   { paths.push(arg); }
+  }
+
+  return { outputMode, sourceType, paths };
+}
+
 async function main() {
   const sys = new SysReporter();
   const profile = sys.getSystemProfile();
@@ -46,7 +64,10 @@ async function main() {
   console.log("Recommended Mode:", recommendedMode);
   console.log("----------------------------------");
 
-  const inputVideos = discoverInputVideos(process.argv.slice(2));
+  const { outputMode, sourceType, paths } = parseFlags(process.argv.slice(2));
+  console.log(`Output mode: ${outputMode}, Source type: ${sourceType}`);
+
+  const inputVideos = discoverInputVideos(paths);
   if (inputVideos.length === 0) {
     throw new Error(
       `No input videos found. Put video files in "${INPUT_DIR}/" or pass paths on the command line.`
@@ -85,6 +106,8 @@ async function main() {
     const job = jobManager.createJob({
       initialStep: `Process ${path.basename(videoPath)}`,
       mode: recommendedMode,
+      outputMode,
+      sourceType,
       hardware: profile,
       inputVideoPath: videoPath,
       outputDir,

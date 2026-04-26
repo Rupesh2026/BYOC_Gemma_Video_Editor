@@ -13,11 +13,15 @@ import { ClipPlanner } from '../services/clipPlanner.js';
 import { VideoCutter } from '../services/videoCutter.js';
 import { SubtitleService } from '../services/subtitleService';
 import { AudioCleanupService } from '../services/audioCleanupService.js';
-import { ProcessingMode } from '../core/types.js';
+import { ReelsRenderer } from '../services/reelsRenderer.js';
+import { WebcamDetector } from '../services/webcamDetector.js';
+import { ProcessingMode, OutputMode, SourceType } from '../core/types.js';
 
 export class LifecycleController {
   private readonly subtitleService = new SubtitleService();
   private readonly audioCleanupService = new AudioCleanupService();
+  private readonly reelsRenderer = new ReelsRenderer();
+  private readonly webcamDetector = new WebcamDetector();
 
   constructor(
     private jobManager: JobManager,
@@ -32,12 +36,19 @@ export class LifecycleController {
     private videoCutter: VideoCutter,
   ) {}
 
+  private stepTimings: Array<{ name: string; startMs: number; endMs?: number }> = [];
+
   async runJob(jobId: string, videoPath: string, outputDir: string): Promise<void> {
+    this.stepTimings = [];
+    const jobStartMs = Date.now();
+
     const job = this.jobManager.getJob(jobId);
     if (!job) {
       throw new Error(`Job ${jobId} not found.`);
     }
     const mode: ProcessingMode = job.mode ?? 'TURBO';
+    const outputMode: OutputMode = job.outputMode ?? 'normal';
+    const sourceType: SourceType = job.sourceType ?? 'camera';
 
     const tempDir = path.join('temp', jobId);
     const transcriptPath = path.join(outputDir, 'transcript.json');
@@ -173,53 +184,109 @@ export class LifecycleController {
       await this.step(jobId, 'Generating subtitles...', 83);
       fs.mkdirSync(clipsOutputDir, { recursive: true });
       clips.forEach((clip, i) => {
-        const assPath = path.join(clipsOutputDir, `clip_${i}.ass`);
-        this.subtitleService.generateClipASS(transcript, clip, assPath);
-        clip.assPath = assPath;
+        if (outputMode !== 'reels') {
+          const assPath = path.join(clipsOutputDir, `clip_${i}.ass`);
+          this.subtitleService.generateClipASS(transcript, clip, assPath);
+          clip.assPath = assPath;
+        }
+        if (outputMode === 'reels' || outputMode === 'both') {
+          const reelsAssPath = path.join(clipsOutputDir, `clip_${i}_reels.ass`);
+          this.subtitleService.generateReelsASS(transcript, clip, reelsAssPath);
+          clip.reelsAssPath = reelsAssPath;
+        }
       });
 
-      if (this.checkCancelled(jobId)) return;
-      await this.step(jobId, 'Cutting preview clips...', 85);
-      const files = await this.videoCutter.cutClips(videoPath, clips, clipsOutputDir);
-      fs.writeFileSync(clipFilesPath, JSON.stringify(files, null, 2));
+      // Detect webcam corner once per video for screen-type sources
+      let webcamRegion: import('../core/types.js').WebcamRegion | null = null;
+      if ((outputMode === 'reels' || outputMode === 'both') && sourceType === 'screen') {
+        await this.step(jobId, 'Detecting webcam region...', 84);
+        webcamRegion = await this.webcamDetector.detect(videoPath);
+        clips.forEach((clip) => { clip.webcamRegion = webcamRegion; });
+      }
 
-      this.jobManager.updateJob(jobId, {
-        artifacts: { ...(this.jobManager.getJob(jobId)?.artifacts ?? {}), files },
-      });
+      if (outputMode !== 'reels') {
+        if (this.checkCancelled(jobId)) return;
+        await this.step(jobId, 'Cutting preview clips...', 85);
+        const files = await this.videoCutter.cutClips(videoPath, clips, clipsOutputDir);
+        fs.writeFileSync(clipFilesPath, JSON.stringify(files, null, 2));
+        this.jobManager.updateJob(jobId, {
+          artifacts: { ...(this.jobManager.getJob(jobId)?.artifacts ?? {}), files },
+        });
+      }
 
       if (this.checkCancelled(jobId)) return;
       await this.step(jobId, 'Unloading Gemma', 90);
       await this.modelManager.unloadModel('Gemma');
 
-      if (this.checkCancelled(jobId)) return;
-      await this.step(jobId, 'Rendering final clips...', 95);
-
       const jobData = this.jobManager.getJob(jobId);
       const limit = pLimit(2);
-      const finalClipsPromises = clips.map((clip, i) =>
-        limit(async () => {
-          const clipId = `${jobId}_clip_${i}`;
-          console.log(`Rendering clip ${i + 1}/${clips.length} (Start: ${clip.start}s, Duration: ${clip.duration}s)...`);
-          try {
-            const rendered = await this.renderer.process(videoPath, clipId, jobData?.hardware, clip.start, clip.duration, outputDir, clip.assPath);
-            const cleanedPath = rendered.replace(/_output\.mp4$/, '_clean.mp4');
-            return await this.audioCleanupService.cleanClip(rendered, transcript, clip, cleanedPath);
-          } catch (e: any) {
-            console.error(`Failed to render clip ${i} (ID: ${clipId}): ${e.message}`);
-            if (e.message.includes('Rendering failed')) {
-              console.error(`Detailed FFmpeg Error: ${e.message}`);
+      let finalClips: string[] = [];
+
+      if (outputMode !== 'reels') {
+        if (this.checkCancelled(jobId)) return;
+        await this.step(jobId, 'Rendering final clips...', 92);
+
+        const finalClipsPromises = clips.map((clip, i) =>
+          limit(async () => {
+            const clipId = `${jobId}_clip_${i}`;
+            console.log(`Rendering clip ${i + 1}/${clips.length} (Start: ${clip.start}s, Duration: ${clip.duration}s)...`);
+            try {
+              const rendered = await this.renderer.process(videoPath, clipId, jobData?.hardware, clip.start, clip.duration, outputDir, clip.assPath);
+              const cleanedPath = rendered.replace(/_output\.mp4$/, '_clean.mp4');
+              return await this.audioCleanupService.cleanClip(rendered, transcript, clip, cleanedPath);
+            } catch (e: any) {
+              console.error(`Failed to render clip ${i} (ID: ${clipId}): ${e.message}`);
+              if (e.message.includes('Rendering failed')) {
+                console.error(`Detailed FFmpeg Error: ${e.message}`);
+              }
+              return null;
             }
-            return null;
-          }
-        }),
-      );
+          }),
+        );
 
-      const finalClips = (await Promise.all(finalClipsPromises)).filter(path => path !== null);
+        finalClips = (await Promise.all(finalClipsPromises)).filter((p): p is string => p !== null);
+        this.jobManager.updateJob(jobId, {
+          artifacts: { ...(this.jobManager.getJob(jobId)?.artifacts ?? {}), finalClips },
+        });
+      }
 
-      this.jobManager.updateJob(jobId, {
-        artifacts: { ...(this.jobManager.getJob(jobId)?.artifacts ?? {}), finalClips },
-      });
+      if (outputMode === 'reels' || outputMode === 'both') {
+        if (this.checkCancelled(jobId)) return;
+        await this.step(jobId, 'Rendering reels clips...', 97);
 
+        const reelsLimit = pLimit(2);
+        const reelsClipsPromises = clips.map((clip, i) =>
+          reelsLimit(async () => {
+            const clipId = `${jobId}_clip_${i}`;
+            console.log(`[Reels] Rendering clip ${i + 1}/${clips.length} (${sourceType})...`);
+            try {
+              const rendered = await this.reelsRenderer.process({
+                videoPath,
+                startTime: clip.start,
+                duration: clip.duration,
+                clipId,
+                ...(jobData?.hardware !== undefined && { hardware: jobData.hardware }),
+                outputDir,
+                ...(clip.reelsAssPath !== undefined && { assPath: clip.reelsAssPath }),
+                sourceType,
+                ...(clip.webcamRegion !== undefined && { webcamRegion: clip.webcamRegion }),
+              });
+              const reelsFinalPath = rendered.replace(/_reels_output\.mp4$/, '_reels.mp4');
+              return await this.audioCleanupService.cleanClip(rendered, transcript, clip, reelsFinalPath);
+            } catch (e: any) {
+              console.error(`[Reels] Failed to render clip ${i}: ${e.message}`);
+              return null;
+            }
+          }),
+        );
+
+        const reelsClips = (await Promise.all(reelsClipsPromises)).filter((p): p is string => p !== null);
+        this.jobManager.updateJob(jobId, {
+          artifacts: { ...(this.jobManager.getJob(jobId)?.artifacts ?? {}), reelsClips },
+        });
+      }
+
+      this.printTimingTable();
       this.jobManager.completeJob(jobId);
       console.log(`Job ${jobId} completed successfully.`);
     } catch (error: any) {
@@ -229,12 +296,32 @@ export class LifecycleController {
   }
 
   private async step(jobId: string, stepName: string, progress: number): Promise<void> {
+    const now = Date.now();
+    const prev = this.stepTimings[this.stepTimings.length - 1];
+    if (prev && prev.endMs === undefined) prev.endMs = now;
+    this.stepTimings.push({ name: stepName, startMs: now });
     console.log(`[Step Update] ${stepName} - ${progress}%`);
-    this.jobManager.updateJob(jobId, {
-      currentStep: stepName,
-      progress,
-    });
+    this.jobManager.updateJob(jobId, { currentStep: stepName, progress });
     await this.simulateWork(500);
+  }
+
+  private printTimingTable(): void {
+    const prev = this.stepTimings[this.stepTimings.length - 1];
+    if (prev && prev.endMs === undefined) prev.endMs = Date.now();
+
+    const pad = (s: string, n: number) => s.padEnd(n);
+    const lpad = (s: string, n: number) => s.padStart(n);
+    const sep = `+${'-'.repeat(46)}+${'-'.repeat(12)}+`;
+    console.log('\n' + sep);
+    console.log(`| ${pad('Pipeline Step', 44)} | ${pad('Duration', 10)} |`);
+    console.log(sep);
+    for (const t of this.stepTimings) {
+      const dur = t.endMs !== undefined
+        ? ((t.endMs - t.startMs) / 1000).toFixed(1) + 's'
+        : 'running';
+      console.log(`| ${pad(t.name, 44)} | ${lpad(dur, 10)} |`);
+    }
+    console.log(sep + '\n');
   }
 
   private checkCancelled(jobId: string): boolean {

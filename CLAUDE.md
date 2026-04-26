@@ -13,7 +13,12 @@ Local-first AI system that ingests long-form video (podcasts, vlogs, interviews)
 
 ```bash
 # Run the full end-to-end pipeline (requires test_input.mp4 in root)
-npx ts-node src/index.ts
+npx tsx src/index.ts                          # normal clips (default)
+npx tsx src/index.ts --reels                  # 9:16 reels only
+npx tsx src/index.ts --both                   # landscape + reels
+npx tsx src/index.ts --reels --source-type=screen  # screen recording with webcam detection
+
+# NOTE: ts-node is broken on Node v24+. Always use tsx.
 
 # Type-check without emitting
 npx tsc --noEmit

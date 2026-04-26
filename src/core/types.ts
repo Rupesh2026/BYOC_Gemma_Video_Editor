@@ -2,6 +2,16 @@ export type JobStatus = 'pending' | 'running' | 'completed' | 'failed';
 
 export type ThermalState = 'nominal' | 'serious' | 'critical';
 export type ProcessingMode = 'TURBO' | 'SILENT';
+export type OutputMode = 'normal' | 'reels' | 'both';
+export type SourceType = 'camera' | 'screen';
+
+export interface WebcamRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  corner: 'tl' | 'tr' | 'bl' | 'br';
+}
 
 export interface SystemProfile {
   os: string;
@@ -18,6 +28,8 @@ export interface Job {
   currentStep: string;
   isCancelled: boolean;
   mode?: ProcessingMode;
+  outputMode?: OutputMode;
+  sourceType?: SourceType;
   inputVideoPath?: string;
   outputDir?: string;
   hardware?: SystemProfile;

@@ -1,4 +1,4 @@
-# Agentic Video Editor
+# BYOC_Gemma_Video_Editor
 
 > **Local-first AI video editing engine — no cloud, no subscriptions, runs entirely on your own hardware.**
 

@@ -151,6 +151,16 @@ npm run dev
 Opens the server at **http://localhost:3006** with the React UI served from the same port.
 Hot-reloads the UI in dev mode (Vite) at **http://localhost:5173** for frontend development.
 
+Viral clips UI Screen:
+
+
+<img width="1662" height="852" alt="Clip_UI" src="https://github.com/user-attachments/assets/77a6adc9-1a10-4a2c-a33a-592f9a85557e" />
+
+Vlogs clip UI Screen:
+
+<img width="1672" height="852" alt="UI_Vlog" src="https://github.com/user-attachments/assets/cf76484d-dbad-41f4-aab6-645be09f9844" />
+
+
 ### Server only
 
 ```bash

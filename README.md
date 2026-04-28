@@ -18,6 +18,9 @@ Ingests a long podcast, interview, or vlog and automatically produces ready-to-p
 - **GPU Accelerated** — NVENC on Windows, Metal on macOS, auto-fallback to libx264
 - **Reels Mode** — outputs 9:16 vertical clips for Instagram / YouTube Shorts
 
+<img width="1536" height="1024" alt="Clips_Architecture" src="https://github.com/user-attachments/assets/0487b548-4cae-4472-8110-e7b3928fde5c" />
+
+
 ### Vlogs Editor
 Scene-by-scene vlog composer with a full UI.
 
@@ -27,6 +30,9 @@ Scene-by-scene vlog composer with a full UI.
 - **Multi-track Audio** — record in-browser, upload your own audio, or use AI voiceover
 - **Non-destructive Editing** — trim, reorder, replace scenes without re-encoding until export
 - **Quick Export** — stream-copy export (no re-encode) or full quality render with subtitle burn-in
+
+<img width="1536" height="1024" alt="Vlogs_architecture" src="https://github.com/user-attachments/assets/9e300f97-5362-4c38-a479-0fb4bdfd5671" />
+
 
 ### Infrastructure
 - **BYOC** — Bring Your Own Computer. Zero external API calls

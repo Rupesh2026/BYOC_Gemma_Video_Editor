@@ -1,10 +1,7 @@
-import { exec, execSync } from 'child_process';
-import { promisify } from 'util';
+import { execSync, spawn } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import { SystemProfile, SourceType, WebcamRegion } from '../core/types.js';
-
-const execPromise = promisify(exec);
 
 interface RenderOptions {
   videoPath: string;
@@ -27,30 +24,45 @@ export class ReelsRenderer {
     }
   }
 
-  private async probeNvenc(): Promise<boolean> {
-    try {
-      await execPromise('ffmpeg -f lavfi -i nullsrc=s=64x64 -t 0.1 -c:v h264_nvenc -f null -');
-      return true;
-    } catch {
-      return false;
-    }
+  private probeNvenc(): Promise<boolean> {
+    return new Promise((resolve) => {
+      const proc = spawn('ffmpeg', [
+        '-f', 'lavfi', '-i', 'nullsrc=s=64x64:d=1',
+        '-c:v', 'h264_nvenc', '-f', 'null', '-',
+      ]);
+      proc.on('close', (code) => resolve(code === 0));
+      proc.on('error', () => resolve(false));
+    });
   }
 
+  private runFFmpeg(args: string[], label: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      console.log(`[ReelsRenderer] ffmpeg ${args.join(' ')}`);
+      const proc = spawn('ffmpeg', args);
+      let stderr = '';
+      proc.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+      proc.on('error', reject);
+      proc.on('close', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`ffmpeg (${label}) exited with code ${code}: ${stderr.slice(-500)}`));
+      });
+    });
+  }
+
+  // Build the filter_complex string. With spawn (no shell), only FFmpeg filter-level
+  // escaping is needed: colon in Windows drive letter must be \: for libavfilter.
   private buildFilterComplex(
     sourceType: SourceType,
     webcamRegion: WebcamRegion | null | undefined,
     assPath: string | undefined,
   ): string {
-    // Escape Windows drive-letter colon for FFmpeg filter_complex (C: → C\:)
     const assFilter = assPath
-      ? `,ass=${assPath.replace(/\\/g, '/').replace(/^([A-Za-z]):/, '$1\\:').replace(/ /g, '\\ ')}`
+      ? `,ass=${path.relative(process.cwd(), assPath).replace(/\\/g, '/')}`
       : '';
 
     if (sourceType === 'screen') {
       if (webcamRegion) {
         const { x, y, width, height } = webcamRegion;
-        // Top half (960px): screen at full 1080px width, black box over cam region, centered vertically
-        // Bottom half (960px): presenter webcam fills the slot
         return [
           `[0:v]split=2[screen_src][cam_src]`,
           `[screen_src]drawbox=x=${x}:y=${y}:w=${width}:h=${height}:color=black:t=fill,scale=1080:-2,pad=1080:960:0:(960-ih)/2[screen_half]`,
@@ -58,11 +70,9 @@ export class ReelsRenderer {
           `[screen_half][cam_half]vstack=inputs=2${assFilter}[vout]`,
         ].join(';');
       }
-      // Screen, no webcam: scale to full 1080px width, black bars top/bottom to fill 1920
       return `[0:v]scale=1080:-2,pad=1080:1920:0:(1920-ih)/2:black${assFilter}[vout]`;
     }
 
-    // Camera/talking-head: scale to full 1080px width, black bars top/bottom
     return `[0:v]scale=1080:-2,pad=1080:1920:0:(1920-ih)/2:black${assFilter}[vout]`;
   }
 
@@ -93,35 +103,43 @@ export class ReelsRenderer {
 
     fs.mkdirSync(outputDir, { recursive: true });
     const outputPath = path.join(outputDir, `${clipId}_reels_output.mp4`);
-    const filterComplex = this.buildFilterComplex(sourceType, webcamRegion, assPath);
+
+    const buildArgs = (enc: string): string[] => [
+      '-ss', String(startTime),
+      '-i', videoPath,
+      '-t', String(duration),
+      '-filter_complex', this.buildFilterComplex(sourceType, webcamRegion, assPath),
+      '-map', '[vout]',
+      '-map', '0:a?',
+      '-c:v', enc,
+      '-preset', 'ultrafast',
+      '-c:a', 'copy',
+      '-avoid_negative_ts', 'make_zero',
+      outputPath,
+      '-y',
+    ];
 
     const maxRetries = 2;
-    let lastError: unknown;
+    let lastError: Error | undefined;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (attempt > 0) {
+        console.log(`[ReelsRenderer] Retry ${attempt}/${maxRetries} for ${clipId}`);
+      }
       try {
-        if (attempt > 0) {
-          console.log(`[ReelsRenderer] Retry ${attempt}/${maxRetries} for ${clipId}`);
-        }
-        const command = `ffmpeg -ss ${startTime} -i "${videoPath}" -t ${duration} -filter_complex "${filterComplex}" -map "[vout]" -map 0:a -c:v ${encoder} -preset ultrafast -c:a copy "${outputPath}" -y`;
         console.log(`[ReelsRenderer] Rendering ${clipId} (${sourceType}, webcam=${webcamRegion ? webcamRegion.corner : 'none'})`);
-        await execPromise(command);
+        await this.runFFmpeg(buildArgs(encoder), clipId);
         return outputPath;
       } catch (error: any) {
         lastError = error;
         console.error(`[ReelsRenderer] Attempt ${attempt} failed: ${error.message}`);
-        if (
-          encoder === 'h264_nvenc' &&
-          (error.message.includes('Unknown encoder') || error.message.includes('NVENC'))
-        ) {
-          console.warn('[ReelsRenderer] NVENC failed mid-execution — falling back to libx264');
+        if (encoder === 'h264_nvenc') {
+          console.warn('[ReelsRenderer] NVENC failed — falling back to libx264');
           encoder = 'libx264';
         }
       }
     }
 
-    throw new Error(
-      `[ReelsRenderer] Failed after ${maxRetries} retries: ${(lastError as any)?.message}`,
-    );
+    throw new Error(`[ReelsRenderer] Failed after ${maxRetries} retries: ${lastError!.message}`);
   }
 }

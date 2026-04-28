@@ -8,19 +8,27 @@ import path from 'path';
 import { pipeline } from 'stream/promises';
 import { registerClient } from './wsHandler.js';
 import { pipelineRunner } from './pipelineRunner.js';
+import { registerVlogRoutes } from './vlogRoutes.js';
 import { scanVideos, getVideoById, getClips, sanitizeName } from './videoScanner.js';
 import type { OutputMode, SourceType } from '../core/types.js';
 
 const WORKSPACE = process.cwd();
 const VIDEOS_DIR = path.join(WORKSPACE, 'videos');
 const OUTPUT_DIR = path.join(WORKSPACE, 'output');
+const VLOGS_DIR = path.join(WORKSPACE, 'vlogs');
 const UI_DIST = path.join(WORKSPACE, 'ui', 'dist');
 
 fs.mkdirSync(VIDEOS_DIR, { recursive: true });
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+fs.mkdirSync(VLOGS_DIR, { recursive: true });
 
 async function start() {
-  const fastify = Fastify({ logger: false });
+  const fastify = Fastify({
+    logger: false,
+    requestTimeout: 0,        // disable Node.js 24 default 5-min kill
+    connectionTimeout: 0,     // no idle connection timeout
+    keepAliveTimeout: 650000, // longer than our 600s Gemma safety net
+  });
 
   await fastify.register(cors, { origin: true });
   await fastify.register(multipart, { limits: { fileSize: 20 * 1024 * 1024 * 1024 } });
@@ -130,9 +138,12 @@ async function start() {
     return reply.send(fs.createReadStream(resolved));
   });
 
+  // Register vlog routes (independent feature)
+  registerVlogRoutes(fastify);
+
   await pipelineRunner.init();
-  await fastify.listen({ port: 3001, host: '127.0.0.1' });
-  console.log('\nAgentic Video Editor — server at http://localhost:3001\n');
+  await fastify.listen({ port: 3006, host: '::' });
+  console.log('\nAgentic Video Editor — server at http://localhost:3006\n');
 }
 
 start().catch(err => { console.error(err); process.exit(1); });

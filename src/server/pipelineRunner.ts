@@ -1,6 +1,6 @@
 import path from 'path';
 import { JobManager } from '../services/jobManager.js';
-import { ModelManager } from '../services/modelManager.js';
+import { sharedModelManager } from '../services/sharedModelManager.js';
 import { Renderer } from '../services/renderer.js';
 import { TranscriptionService } from '../services/transcriptionService.js';
 import { Segmenter } from '../services/segmenter.js';
@@ -33,7 +33,7 @@ class PipelineRunner {
     if (this.ready) return;
     this.sysReporter = new SysReporter();
     this.jobManager = new JobManager();
-    const modelManager = new ModelManager();
+    const modelManager = sharedModelManager;
     const renderer = new Renderer();
     const transcriptionService = new TranscriptionService();
     const segmenter = new Segmenter();

@@ -17,7 +17,7 @@ export function ClipCard({ clip }: { clip: ClipInfo }) {
         animate={{ opacity: 1, scale: 1 }}
         className={cn(
           'bg-surface border border-white/[0.07] rounded-xl overflow-hidden',
-          'hover:border-violet-500/30 transition-colors group cursor-pointer',
+          'hover:border-white/20 transition-colors group cursor-pointer',
         )}
         onClick={() => setPlaying(true)}
       >
@@ -27,7 +27,7 @@ export function ClipCard({ clip }: { clip: ClipInfo }) {
             {isReel ? <Smartphone size={24} className="text-white/15" /> : <Monitor size={24} className="text-white/15" />}
           </div>
           <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-            <div className="w-10 h-10 rounded-full bg-violet-600/80 flex items-center justify-center backdrop-blur-sm">
+            <div className="w-10 h-10 rounded-full bg-white/50 flex items-center justify-center backdrop-blur-sm">
               <Play size={16} className="text-white ml-0.5" fill="white" />
             </div>
           </div>

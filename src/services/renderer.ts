@@ -1,16 +1,9 @@
 import { SystemProfile } from '../core/types';
-import { exec, execSync } from 'child_process';
-import { promisify } from 'util';
+import { execSync, spawn } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 
-const execPromise = promisify(exec);
-
 export class Renderer {
-  /**
-   * Pre-flight check to ensure FFmpeg is installed.
-   * Throws an error if FFmpeg is not found in the system PATH.
-   */
   private checkFFmpegInstalled(): void {
     try {
       execSync('ffmpeg -version', { stdio: 'ignore' });
@@ -30,22 +23,44 @@ export class Renderer {
     }
   }
 
-  private async probeNvenc(): Promise<boolean> {
-    try {
-      await execPromise('ffmpeg -f lavfi -i nullsrc=s=64x64 -t 0.1 -c:v h264_nvenc -f null -');
-      return true;
-    } catch {
-      return false;
-    }
+  private probeNvenc(): Promise<boolean> {
+    return new Promise((resolve) => {
+      const proc = spawn('ffmpeg', [
+        '-f', 'lavfi', '-i', 'nullsrc=s=64x64:d=1',
+        '-c:v', 'h264_nvenc', '-f', 'null', '-',
+      ]);
+      proc.on('close', (code) => resolve(code === 0));
+      proc.on('error', () => resolve(false));
+    });
   }
 
-  async process(videoPath: string, clipId: string, hardware: SystemProfile | undefined, startTime: number, durationSeconds: number, outputDir = 'output', assPath?: string): Promise<string> {
+  private runFFmpeg(args: string[]): Promise<void> {
+    return new Promise((resolve, reject) => {
+      console.log(`Executing: ffmpeg ${args.join(' ')}`);
+      const proc = spawn('ffmpeg', args);
+      let stderr = '';
+      proc.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+      proc.on('error', reject);
+      proc.on('close', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`ffmpeg exited with code ${code}: ${stderr.slice(-500)}`));
+      });
+    });
+  }
+
+  async process(
+    videoPath: string,
+    clipId: string,
+    hardware: SystemProfile | undefined,
+    startTime: number,
+    durationSeconds: number,
+    outputDir = 'output',
+    assPath?: string,
+  ): Promise<string> {
     console.log(`Rendering clip ${clipId} from ${startTime}s with duration ${durationSeconds}s...`);
 
-    // 0. Pre-flight check
     this.checkFFmpegInstalled();
 
-    // 1. Encoder Selection with runtime NVENC probe
     let encoder = (hardware?.gpu === 'NVENC') ? 'h264_nvenc' : 'libx264';
     if (encoder === 'h264_nvenc') {
       const nvencAvailable = await this.probeNvenc();
@@ -56,40 +71,54 @@ export class Renderer {
     }
     console.log(`Using encoder: ${encoder}`);
 
-    // 2. Define paths
     fs.mkdirSync(outputDir, { recursive: true });
     const outputPath = path.join(outputDir, `${clipId}_output.mp4`);
-    const vfFlag = assPath ? ` -vf "ass=${assPath.replace(/\\/g, '/')}"` : '';
 
-    // 3. FFmpeg Command: cut segment with dynamic duration
-    const command = `ffmpeg -ss ${startTime} -i "${videoPath}" -t ${durationSeconds}${vfFlag} -c:v ${encoder} -preset ultrafast -c:a copy "${outputPath}" -y`;
+    // For FFmpeg's libavfilter, colon in Windows drive letter must be escaped as \:
+    // spawn passes args directly (no shell), so only FFmpeg filter-level escaping is needed.
+    const buildArgs = (enc: string): string[] => {
+      const args: string[] = [
+        '-ss', String(startTime),
+        '-i', videoPath,
+        '-t', String(durationSeconds),
+      ];
+
+      if (assPath) {
+        const filterPath = path.relative(process.cwd(), assPath).replace(/\\/g, '/');
+        args.push('-vf', `ass=${filterPath}`);
+      }
+
+      args.push(
+        '-c:v', enc,
+        '-preset', 'ultrafast',
+        '-c:a', 'copy',
+        '-avoid_negative_ts', 'make_zero',
+        outputPath,
+        '-y',
+      );
+      return args;
+    };
 
     const maxRetries = 2;
-    let lastError: any;
+    let lastError: Error | undefined;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (attempt > 0) {
+        console.log(`Retry attempt ${attempt}/${maxRetries} for clip ${clipId}...`);
+      }
       try {
-        if (attempt > 0) {
-          console.log(`Retry attempt ${attempt}/${maxRetries} for clip ${clipId}...`);
-        }
-
-        // Re-generate command in case encoder changed during retry
-        const currentCommand = `ffmpeg -ss ${startTime} -i "${videoPath}" -t ${durationSeconds}${vfFlag} -c:v ${encoder} -preset ultrafast -c:a copy "${outputPath}" -y`;
-        console.log(`Executing: ${currentCommand}`);
-        await execPromise(currentCommand);
+        await this.runFFmpeg(buildArgs(encoder));
         return outputPath;
       } catch (error: any) {
         lastError = error;
         console.error(`FFmpeg attempt ${attempt} failed: ${error.message}`);
-
-        // If the error is specifically an encoder failure, try fallback immediately
-        if (encoder === 'h264_nvenc' && (error.message.includes('Unknown encoder') || error.message.includes('NVENC'))) {
-          console.warn('NVENC failed during execution — falling back to libx264 for this clip');
+        if (encoder === 'h264_nvenc') {
+          console.warn('NVENC failed — falling back to libx264');
           encoder = 'libx264';
         }
       }
     }
 
-    throw new Error(`Rendering failed after ${maxRetries} retries: ${lastError.message}`);
+    throw new Error(`Rendering failed after ${maxRetries} retries: ${lastError!.message}`);
   }
 }

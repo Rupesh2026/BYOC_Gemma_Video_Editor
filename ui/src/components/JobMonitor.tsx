@@ -29,10 +29,10 @@ export function JobMonitor({ job, onDismiss }: Props) {
       <div className="flex items-center justify-between px-4 py-3 border-b border-white/[0.06]">
         <div className="flex items-center gap-2.5">
           {job.status === 'running' && (
-            <Loader2 size={15} className="animate-spin text-violet-400" />
+            <Loader2 size={15} className="animate-spin text-white" />
           )}
           {job.status === 'complete' && (
-            <CheckCircle2 size={15} className="text-emerald-400" />
+            <CheckCircle2 size={15} className="text-gray-300" />
           )}
           {job.status === 'error' && (
             <AlertCircle size={15} className="text-red-400" />
@@ -62,7 +62,7 @@ export function JobMonitor({ job, onDismiss }: Props) {
       {/* Progress bar */}
       <div className="h-0.5 bg-white/[0.04]">
         <motion.div
-          className={cn('h-full', job.status === 'error' ? 'bg-red-500' : 'bg-violet-500')}
+          className={cn('h-full', job.status === 'error' ? 'bg-red-500' : 'bg-white')}
           animate={{ width: `${job.progress}%` }}
           transition={{ duration: 0.4 }}
         />
@@ -90,15 +90,15 @@ export function JobMonitor({ job, onDismiss }: Props) {
                     const isActive = i === job.timings.length - 1 && job.status === 'running';
                     const dur = formatStepDuration(t.startMs, t.endMs);
                     return (
-                      <tr key={i} className={cn('border-b border-white/[0.04]', isActive && 'bg-violet-500/[0.04]')}>
+                      <tr key={i} className={cn('border-b border-white/[0.04]', isActive && 'bg-white/[0.04]')}>
                         <td className="px-4 py-2 text-gray-300 flex items-center gap-2">
                           {isActive
-                            ? <Loader2 size={11} className="animate-spin text-violet-400 shrink-0" />
-                            : <CheckCircle2 size={11} className="text-emerald-500/60 shrink-0" />
+                            ? <Loader2 size={11} className="animate-spin text-white shrink-0" />
+                            : <CheckCircle2 size={11} className="text-gray-300/60 shrink-0" />
                           }
                           {t.name}
                         </td>
-                        <td className={cn('px-4 py-2 text-right tabular-nums', isActive ? 'text-violet-400' : 'text-gray-500')}>
+                        <td className={cn('px-4 py-2 text-right tabular-nums', isActive ? 'text-white' : 'text-gray-500')}>
                           {isActive ? 'running' : dur}
                         </td>
                       </tr>

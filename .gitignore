@@ -84,3 +84,26 @@ web_modules/
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+
+# User data — videos, projects, pipeline output (never commit these)
+videos/
+vlogs/
+
+# Downloaded AI model files (too large for git — see README for download links)
+scripts/kokoro/*.onnx
+scripts/kokoro/*.bin
+scripts/voices/*.onnx
+scripts/voices/*.onnx.json
+
+# Dev / personal tooling
+scripts/pip
+.claude/
+ui/update_colors.py
+
+# Graph visualisation artifacts
+.graphify_detect.json
+.graphify_python
+.graphify_uncached.txt
+graphify-out/
+graphify.html
+ui/.graphify_python

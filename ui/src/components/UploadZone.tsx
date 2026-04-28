@@ -40,8 +40,8 @@ export function UploadZone({ onUploaded }: Props) {
       className={cn(
         'border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-colors',
         dragging
-          ? 'border-violet-500 bg-violet-500/5'
-          : 'border-white/10 hover:border-violet-500/40 hover:bg-white/[0.02]',
+          ? 'border-white/50 bg-white/5'
+          : 'border-white/10 hover:border-white/20 hover:bg-white/[0.02]',
       )}
     >
       <input ref={inputRef} type="file" accept="video/*" className="hidden"
@@ -49,7 +49,7 @@ export function UploadZone({ onUploaded }: Props) {
 
       {uploading ? (
         <div className="flex flex-col items-center gap-2">
-          <Loader2 size={24} className="animate-spin text-violet-400" />
+          <Loader2 size={24} className="animate-spin text-white" />
           <p className="text-sm text-gray-400">Uploading…</p>
         </div>
       ) : (

@@ -5,10 +5,13 @@ import { Sidebar } from './components/Sidebar';
 import { JobMonitor } from './components/JobMonitor';
 import { Library } from './pages/Library';
 import { VideoDetail } from './pages/VideoDetail';
+import { VlogLibrary } from './pages/VlogLibrary';
+import { VlogEditor } from './pages/VlogEditor';
 import { useJobSocket } from './hooks/useJobSocket';
 
 export default function App() {
   const [libraryRefresh, setLibraryRefresh] = useState(0);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
   const onJobComplete = useCallback(() => {
     setLibraryRefresh(n => n + 1);
@@ -19,11 +22,16 @@ export default function App() {
   return (
     <BrowserRouter>
       <div className="flex min-h-screen">
-        <Sidebar />
-        <main className="ml-[220px] flex-1 min-h-screen overflow-y-auto">
+        <Sidebar 
+          isCollapsed={isSidebarCollapsed} 
+          onToggle={(collapsed) => setIsSidebarCollapsed(collapsed)} 
+        />
+        <main className={`flex-1 min-h-screen overflow-y-auto transition-all duration-300 bg-[#0f0f11] ${isSidebarCollapsed ? 'ml-[60px]' : 'ml-[220px]'}`}>
           <Routes>
             <Route path="/" element={<Library refreshSignal={libraryRefresh} />} />
             <Route path="/video/:id" element={<VideoDetail onJobStarted={() => {}} />} />
+            <Route path="/vlogs" element={<VlogLibrary />} />
+            <Route path="/vlogs/:id" element={<VlogEditor />} />
           </Routes>
         </main>
       </div>

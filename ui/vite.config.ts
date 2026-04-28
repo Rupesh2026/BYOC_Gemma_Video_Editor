@@ -6,8 +6,16 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://localhost:3001',
-      '/ws':  { target: 'ws://localhost:3001', ws: true },
+      '/api': {
+        target: 'http://localhost:3006',
+        changeOrigin: true,
+        timeout: 120000,       // 2 min — Gemma generation can take 20-40s
+        proxyTimeout: 120000,
+      },
+      '/ws': { target: 'ws://localhost:3006', ws: true },
+    },
+    watch: {
+      usePolling: true,
     },
   },
 });

@@ -89,7 +89,8 @@ export function useJobSocket(onJobComplete?: (videoId: string) => void) {
   }, []);
 
   const runningJobs = [...activeJobs.values()].filter(j => j.status === 'running');
-  const latestJob = runningJobs[0] ?? [...activeJobs.values()].at(-1);
+  const allJobs = [...activeJobs.values()];
+  const latestJob = runningJobs[0] ?? allJobs[allJobs.length - 1];
 
   return { activeJobs, latestJob, dismissJob };
 }

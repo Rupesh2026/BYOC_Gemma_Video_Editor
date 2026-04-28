@@ -8,7 +8,6 @@ import { api, type VideoInfo, type VideoStatus } from '../lib/api';
 const FILTERS: { label: string; value: VideoStatus | 'all' }[] = [
   { label: 'All', value: 'all' },
   { label: 'Unprocessed', value: 'unprocessed' },
-  { label: 'Transcribed', value: 'transcribed' },
   { label: 'Scored', value: 'scored' },
   { label: 'Clipped', value: 'clipped' },
   { label: 'Reels Ready', value: 'reels-ready' },
@@ -39,16 +38,16 @@ export function Library({ refreshSignal }: { refreshSignal: number }) {
       {/* Header */}
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h1 className="text-xl font-semibold text-white">Library</h1>
+          <h1 className="text-xl font-semibold text-gray-900">Library</h1>
           <p className="text-sm text-gray-500 mt-0.5">{videos.length} video{videos.length !== 1 ? 's' : ''} in workspace</p>
         </div>
         <div className="flex items-center gap-2">
-          <button onClick={load} className="w-8 h-8 rounded-lg border border-white/10 flex items-center justify-center text-gray-400 hover:text-white hover:border-white/20 transition-colors">
+          <button onClick={load} className="w-8 h-8 rounded-lg border border-gray-200 flex items-center justify-center text-gray-500 hover:text-gray-900 hover:border-gray-300 transition-colors">
             <RefreshCw size={14} />
           </button>
           <button
             onClick={() => setShowUpload(s => !s)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-sm font-medium transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gray-900 hover:bg-gray-800 text-white text-sm font-medium transition-colors"
           >
             <Plus size={14} />
             Add Video
@@ -73,8 +72,8 @@ export function Library({ refreshSignal }: { refreshSignal: number }) {
             onClick={() => setFilter(f.value)}
             className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
               filter === f.value
-                ? 'bg-violet-600/20 text-violet-300 border border-violet-500/30'
-                : 'text-gray-400 hover:text-white border border-transparent hover:border-white/10'
+                ? 'bg-gray-900 text-white border border-gray-900'
+                : 'text-gray-500 hover:text-gray-800 border border-gray-200 hover:border-gray-300'
             }`}
           >
             {f.label}
@@ -84,21 +83,21 @@ export function Library({ refreshSignal }: { refreshSignal: number }) {
 
       {/* Grid */}
       {loading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {[...Array(4)].map((_, i) => (
-            <div key={i} className="bg-surface border border-white/[0.07] rounded-xl h-48 animate-pulse" />
+            <div key={i} className="bg-white border border-gray-200 rounded-xl h-48 animate-pulse" />
           ))}
         </div>
       ) : filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-24 text-center">
-          <div className="w-14 h-14 rounded-2xl bg-white/[0.04] flex items-center justify-center mb-4">
-            <Plus size={22} className="text-gray-500" />
+          <div className="w-14 h-14 rounded-2xl bg-gray-100 flex items-center justify-center mb-4">
+            <Plus size={22} className="text-gray-400" />
           </div>
-          <p className="text-white/70 font-medium mb-1">No videos yet</p>
+          <p className="text-gray-700 font-medium mb-1">No videos yet</p>
           <p className="text-sm text-gray-500">Upload a video or drop a .mp4 file in the root folder</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {filtered.map(v => <VideoCard key={v.id} video={v} />)}
         </div>
       )}

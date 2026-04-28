@@ -4,8 +4,8 @@ export default {
   theme: {
     extend: {
       colors: {
-        surface: '#111119',
-        elevated: '#1a1a26',
+        surface: '#1c1c1e',
+        elevated: '#2c2c2e',
         border: 'rgba(255,255,255,0.08)',
       },
       fontFamily: {

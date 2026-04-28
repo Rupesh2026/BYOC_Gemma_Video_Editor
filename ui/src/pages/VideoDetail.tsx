@@ -48,7 +48,7 @@ export function VideoDetail({ onJobStarted }: Props) {
   if (!video) {
     return (
       <div className="flex items-center justify-center h-full">
-        <Loader2 size={24} className="animate-spin text-violet-400" />
+        <Loader2 size={24} className="animate-spin text-white" />
       </div>
     );
   }
@@ -63,8 +63,8 @@ export function VideoDetail({ onJobStarted }: Props) {
       {/* Header */}
       <div className="flex items-start justify-between mb-8">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-violet-600/15 flex items-center justify-center">
-            <Film size={18} className="text-violet-400" />
+          <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center">
+            <Film size={18} className="text-white" />
           </div>
           <div>
             <h1 className="text-lg font-semibold text-white">{video.name}</h1>
@@ -87,7 +87,7 @@ export function VideoDetail({ onJobStarted }: Props) {
             ].map(({ key, label, icon: Icon }) => (
               <button key={key} onClick={() => setTab(key)}
                 className={cn('flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm transition-colors',
-                  tab === key ? 'bg-violet-600/15 text-violet-300' : 'text-gray-400 hover:text-white hover:bg-white/[0.04]')}>
+                  tab === key ? 'bg-white/10 text-white' : 'text-gray-400 hover:text-white hover:bg-white/[0.04]')}>
                 <Icon size={14} />{label}
               </button>
             ))}
@@ -126,13 +126,13 @@ export function VideoDetail({ onJobStarted }: Props) {
                 { flag: video.cacheFlags.hasPlannedClips, label: 'Clips planned', icon: Database },
               ].map(({ flag, label }) => (
                 <div key={label} className={cn('flex items-center gap-2 text-xs',
-                  flag ? 'text-emerald-400' : 'text-gray-600')}>
-                  <div className={cn('w-1.5 h-1.5 rounded-full', flag ? 'bg-emerald-400' : 'bg-white/10')} />
+                  flag ? 'text-gray-300' : 'text-gray-600')}>
+                  <div className={cn('w-1.5 h-1.5 rounded-full', flag ? 'bg-white' : 'bg-white/10')} />
                   {label}
                 </div>
               ))}
               {video.cacheFlags.hasPlannedClips && (
-                <p className="text-[11px] text-violet-400/70 mt-2 pl-3.5">
+                <p className="text-[11px] text-white/70 mt-2 pl-3.5">
                   Clips cached — will skip straight to render
                 </p>
               )}
@@ -146,7 +146,7 @@ export function VideoDetail({ onJobStarted }: Props) {
                   <button key={m} onClick={() => setOutputMode(m)}
                     className={cn('py-1.5 rounded-lg text-xs font-medium capitalize transition-colors border',
                       outputMode === m
-                        ? 'bg-violet-600/20 border-violet-500/40 text-violet-300'
+                        ? 'bg-white/10 border-white/20 text-white'
                         : 'border-white/[0.08] text-gray-400 hover:text-white hover:border-white/20')}>
                     {m}
                   </button>
@@ -162,7 +162,7 @@ export function VideoDetail({ onJobStarted }: Props) {
                   <button key={s} onClick={() => setSourceType(s)}
                     className={cn('py-1.5 rounded-lg text-xs font-medium capitalize transition-colors border',
                       sourceType === s
-                        ? 'bg-violet-600/20 border-violet-500/40 text-violet-300'
+                        ? 'bg-white/10 border-white/20 text-white'
                         : 'border-white/[0.08] text-gray-400 hover:text-white hover:border-white/20')}>
                     {s === 'camera' ? '📷 Camera' : '🖥️ Screen'}
                   </button>
@@ -172,8 +172,8 @@ export function VideoDetail({ onJobStarted }: Props) {
 
             {/* Run button */}
             <button onClick={startJob} disabled={starting}
-              className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold transition-colors">
-              {starting ? <Loader2 size={15} className="animate-spin" /> : <Play size={15} fill="white" />}
+              className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-white hover:bg-white/90 text-black disabled:opacity-50 disabled:cursor-not-allowed text-sm font-semibold transition-colors">
+              {starting ? <Loader2 size={15} className="animate-spin" /> : <Play size={15} fill="currentColor" />}
               {starting ? 'Starting…' : 'Run Pipeline'}
             </button>
           </div>
@@ -188,7 +188,7 @@ export function VideoDetail({ onJobStarted }: Props) {
                   <p className="text-xs text-gray-500 mt-0.5">Clips</p>
                 </div>
                 <div className="text-center p-3 bg-white/[0.03] rounded-lg">
-                  <p className="text-2xl font-bold text-violet-400">{video.reelCount}</p>
+                  <p className="text-2xl font-bold text-white">{video.reelCount}</p>
                   <p className="text-xs text-gray-500 mt-0.5">Reels</p>
                 </div>
               </div>

@@ -2,11 +2,11 @@ import { cn } from '../lib/utils';
 import type { VideoStatus } from '../lib/api';
 
 const CONFIG: Record<VideoStatus, { label: string; classes: string }> = {
-  'unprocessed':  { label: 'Unprocessed',  classes: 'bg-white/5 text-gray-400 border-white/10' },
-  'transcribed':  { label: 'Transcribed',  classes: 'bg-sky-500/10 text-sky-400 border-sky-500/20' },
-  'scored':       { label: 'Scored',       classes: 'bg-amber-500/10 text-amber-400 border-amber-500/20' },
-  'clipped':      { label: 'Clipped',      classes: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' },
-  'reels-ready':  { label: 'Reels Ready',  classes: 'bg-violet-500/10 text-violet-400 border-violet-500/20' },
+  'unprocessed':  { label: 'Unprocessed',  classes: 'bg-gray-100 text-gray-500 border-gray-200' },
+  'transcribed':  { label: 'Transcribed',  classes: 'bg-sky-50 text-sky-600 border-sky-200' },
+  'scored':       { label: 'Scored',       classes: 'bg-amber-50 text-amber-600 border-amber-200' },
+  'clipped':      { label: 'Clipped',      classes: 'bg-green-50 text-green-600 border-green-200' },
+  'reels-ready':  { label: 'Reels Ready',  classes: 'bg-purple-50 text-purple-600 border-purple-200' },
 };
 
 export function StatusBadge({ status }: { status: VideoStatus }) {

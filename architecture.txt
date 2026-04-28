@@ -6,262 +6,412 @@
 
 OVERVIEW
 --------
-A local-first, agentic video editing pipeline. No cloud APIs. No subscriptions.
-Every model, every encode, every inference runs on the user's own hardware.
-The system ingests long-form video (podcasts, vlogs, interviews), detects the
-highest-value moments, removes dead air and filler speech, burns in animated
-captions, and outputs polished short-form clips — entirely offline.
+A local-first, agentic video editing engine with two independent features:
+
+  1. CLIPS PIPELINE — Ingests long-form video, detects high-value moments,
+     cuts & renders polished short-form clips with AI-animated captions.
+
+  2. VLOGS EDITOR — Scene-by-scene vlog composer with AI scriptwriting (Gemma),
+     AI voiceover (Kokoro TTS), Whisper-generated subtitles, and FFmpeg rendering.
+
+Both features run entirely offline. No cloud APIs. No subscriptions.
+All AI inference is local via Ollama (Gemma) and faster-whisper (Python).
+
 
 BYOC DESIGN PHILOSOPHY
 -----------------------
-- Zero external API calls. All AI inference is local (Whisper + Gemma via Ollama).
-- Hardware-aware from boot. The pipeline detects OS, CPU cores, RAM, and GPU
-  before scheduling any work, then selects TURBO or SILENT mode accordingly.
-- Single-model-at-a-time memory discipline. Only one AI model occupies RAM at
-  any point. Whisper loads, transcribes, unloads. Gemma loads, scores, unloads.
-  This makes the system viable on machines with as little as 12 GB RAM.
-- GPU encoder with software fallback. NVENC (Windows) and Metal (macOS) are
-  probed at runtime. If CUDA is missing, FFmpeg silently falls back to libx264.
-- Cancellable, cooperative execution. A job can be stopped at any pipeline
-  checkpoint without orphaning processes or corrupting output.
+- Zero external API calls. All inference is local.
+- Single-model-at-a-time memory discipline. Only one AI model loaded at any
+  point — Whisper=1024MB, Gemma=2048MB. SharedModelManager enforces this.
+- Hardware-aware from boot. SysReporter detects GPU and recommends TURBO/SILENT.
+- GPU encoder with software fallback. NVENC probed at runtime; falls back to
+  libx264 if CUDA is missing.
+- Server binds to '::' (IPv6 all-interfaces) which also accepts IPv4-mapped
+  connections on Windows — fixes dual-stack localhost resolution.
+- Node.js 24 requestTimeout disabled (set to 0) in Fastify to allow long
+  Gemma inference requests (up to 10 minutes).
 
 
 ================================================================================
-  TOP-LEVEL PIPELINE
+  FEATURE 1 — CLIPS PIPELINE
 ================================================================================
 
-  input/             input/my_podcast.mp4 (or pass path on CLI)
-      |
-  [src/index.ts]     Entry point. Discovers videos, wires all services,
-      |              creates one Job per file, runs LifecycleController.
-      |
-  [SysReporter]      Reads OS / CPU cores / RAM / GPU / thermal state.
-      |              Outputs SystemProfile → recommends TURBO or SILENT mode.
-      |
-  [JobManager]       Creates Job (UUID, status 0-100%, currentStep, hardware).
-      |              All pipeline steps write progress here.
-      |
-  [LifecycleController]   Orchestrates every stage below in sequence.
-      |              Polls checkCancelled() between every step.
-      |
-      +-- STAGE 1: TRANSCRIPTION (progress 10-38%)
-      |     [ModelManager]          Loads Whisper (1024 MB slot)
-      |     [TranscriptionService]  Spawns Python / faster-whisper script
-      |     [AudioAnalyzer]         Parallel: FFmpeg astats → EnergyMap.json
-      |     [Segmenter]             Splits transcript on silence gaps
-      |     [ModelManager]          Unloads Whisper → 5s memory settle
-      |
-      +-- STAGE 2: SCORING (progress 42-80%)
-      |     [FastFilter]    Pre-filters segments by energy + viral keywords
-      |                     (top 30 candidates sent to LLM, not all segments)
-      |     [ModelManager]  Loads Gemma (2048 MB slot)
-      |     [Scorer]        Warm-up ping → batch LLM scoring via LLMService
-      |     [LLMService]    HTTP → Ollama local server (Gemma-2b)
-      |                     10 min timeout, 30 min keep_alive, retry logic
-      |     [ModelManager]  Unloads Gemma
-      |
-      +-- STAGE 3: CLIP SELECTION (progress 80-83%)
-      |     [ClipPlanner]   Top-K=5 scored segments → expand context 5s,
-      |                     payoff 25s → merge gaps ≤3s → deduplicate
-      |                     → clamp to 45-180s per clip
-      |
-      +-- STAGE 4: SUBTITLES (progress 83-85%)
-      |     [SubtitleService]  Per clip: maps word-level timestamps to ASS
-      |                        karaoke cues. Clamps chunk end to next chunk
-      |                        start (prevents overlap). Cycles 3 entrance
-      |                        animations: slide-up / pop-scale / slide+pop.
-      |                        Output: clips/clip_N.ass
-      |
-      +-- STAGE 5: PREVIEW CUT (progress 85-87%)
-      |     [VideoCutter]   FFmpeg libx264 ultrafast CRF28 per clip.
-      |                     Burns ASS subtitles if assPath present.
-      |                     Output: clips/clip_N.mp4  (preview quality)
-      |
-      +-- STAGE 6: AUDIO CLEANUP (progress 87-90%) [post-render, per clip]
-      |     [AudioCleanupService]
-      |       [FillerDetector]   Scans word timestamps → flags um/uh/er/hmm
-      |                          with ±50ms padding
-      |       [SilenceDetector]  FFmpeg silencedetect -35dB / >400ms
-      |       [EditListBuilder]  Merges cut intervals → inverts → keep list
-      |                          (min segment 300ms, 100ms tail pad)
-      |       FFmpeg trim+concat filter → re-encodes only what changed
-      |       Output: clips/clip_N_clean.mp4
-      |
-      +-- STAGE 7: FINAL RENDER (progress 90-100%)
-            [Renderer]      Probes NVENC at runtime (nvcuda.dll check).
-                            Falls back to libx264 if probe fails.
-                            Burns ASS subtitle track via -vf ass= filter.
-                            Output: output/<video_name>/<jobId>_clip_N_output.mp4
-            [AudioCleanupService]  Applied again on final rendered clip
-                            → output/<video_name>/<jobId>_clip_N_clean.mp4
+  Entry point: src/index.ts  (CLI)
+  HTTP API:    POST /api/jobs  (server mode)
 
+  Ingests one long-form video. Runs 7 stages end-to-end, outputting polished
+  short clips with animated karaoke subtitles and filler/silence removal.
 
-================================================================================
-  SERVICE REFERENCE
-================================================================================
+  ┌─────────────────────────────────────────────────────────────────────────┐
+  │  input video (any .mp4/.mov/.mkv)                                       │
+  │       │                                                                 │
+  │  [SysReporter]   → SystemProfile (OS/CPU/RAM/GPU/thermal)               │
+  │  [JobManager]    → Job (UUID, status, progress, hardware)               │
+  │  [LifecycleController]  orchestrates all 7 stages below                 │
+  │       │                                                                 │
+  │  STAGE 1: TRANSCRIPTION  (progress 10–38%)                              │
+  │    SharedModelManager.loadModel('Whisper')                              │
+  │    TranscriptionService → spawns Python faster-whisper script           │
+  │      TURBO: tiny model, 300s chunks                                     │
+  │      SILENT: base model, 900s chunks                                    │
+  │    AudioAnalyzer → FFmpeg astats → EnergyMap.json  (runs in parallel)   │
+  │    Segmenter → splits transcript on >300ms silence gaps                 │
+  │    SharedModelManager.unloadModel('Whisper') → 5s settle               │
+  │       │                                                                 │
+  │  STAGE 2: SCORING  (progress 42–80%)                                    │
+  │    FastFilter → pre-scores on energy + viral keywords → top 30 only     │
+  │    SharedModelManager.loadModel('Gemma')                                │
+  │    Scorer.warmUp() → ping Gemma before batch                            │
+  │    LLMService → HTTP POST localhost:11434/api/generate                  │
+  │      model: gemma2:2b | timeout: 10min | keep_alive: 30min             │
+  │    ScoredSegment[] (score 1–10, reason string)                          │
+  │    SharedModelManager.unloadModel('Gemma')                              │
+  │       │                                                                 │
+  │  STAGE 3: CLIP SELECTION  (progress 80–83%)                             │
+  │    ClipPlanner → top-5 scored → expand context+5s, payoff+25s           │
+  │    Merge gaps ≤3s → deduplicate → clamp to 45–180s per clip             │
+  │       │                                                                 │
+  │  STAGE 4: SUBTITLES  (progress 83–85%)                                  │
+  │    SubtitleService → ASS karaoke file per clip                          │
+  │    Word timestamps from Whisper, 5-word chunks, 3 motion styles:        │
+  │      slide / pop-scale / slide+pop  (cycled by chunk index)             │
+  │       │                                                                 │
+  │  STAGE 5: PREVIEW CUT  (progress 85–87%)                                │
+  │    VideoCutter → FFmpeg libx264 ultrafast CRF28                         │
+  │    Burns ASS subtitles via -vf ass= if present                          │
+  │    Output: clips/clip_N.mp4                                             │
+  │       │                                                                 │
+  │  STAGE 6: AUDIO CLEANUP  (progress 87–90%)                              │
+  │    FillerDetector → scans word timestamps → um/uh/er/hmm ±50ms         │
+  │    SilenceDetector → FFmpeg silencedetect -35dB / >400ms               │
+  │    EditListBuilder → merges cuts → inverts → keep list                  │
+  │    FFmpeg trim+concat re-encode                                          │
+  │    Output: clips/clip_N_clean.mp4                                       │
+  │       │                                                                 │
+  │  STAGE 7: FINAL RENDER  (progress 90–100%)                              │
+  │    Renderer → probes NVENC at runtime → h264_nvenc or libx264           │
+  │    Burns ASS subtitles via -vf "ass=<path>"                             │
+  │    AudioCleanupService applied again on final render                    │
+  │    Output: output/<video_name>/<jobId>_clip_N_clean.mp4  (deliverable)  │
+  └─────────────────────────────────────────────────────────────────────────┘
 
-src/index.ts
-  Entry point. Reads argv or scans input/ directory. Wires all services.
-  Runs jobs sequentially (one video at a time).
-
-src/core/types.ts
-  Shared interfaces: Job, Model, SystemProfile, JobStatus,
-  ProcessingMode (TURBO | SILENT), ThermalState.
-
-src/core/lifecycleController.ts
-  Pipeline orchestrator. Holds refs to all services. Runs all 7 stages.
-  Cancellation via job.isCancelled checked at every checkpoint.
-  Progress updates written to JobManager at each step.
-
-src/services/sysReporter.ts
-  Reads os.platform(), os.cpus(), os.totalmem().
-  GPU: win32→NVENC, darwin→Metal, else None (heuristic, not CUDA probe).
-  Thermal: macOS only — reads kern.thermal_level via sysctl.
-  recommendMode: thermal serious/critical → SILENT regardless of GPU.
-
-src/services/jobManager.ts
-  In-memory job registry. createJob() → UUID. updateJob() / completeJob()
-  / failJob() / cancelJob(). Getter for current state.
-
-src/services/modelManager.ts
-  Single-slot model registry. Only one model loaded at a time.
-  Registry: Whisper=1024MB, Gemma=2048MB, Llama=4096MB.
-  loadModel() auto-unloads current if different model requested.
-  persist=true skips unload (avoids VRAM swap-in latency for Gemma).
-
-src/services/transcriptionService.ts
-  Spawns Python with faster-whisper. Resolves python / py -3 / py launcher.
-  Streams PROGRESS JSON lines from stderr for real-time progress updates.
-  Mode: TURBO→tiny model / 300s chunks. SILENT→base model / 900s chunks.
-
-scripts/transcribe.py
-  Python script. Uses faster-whisper with word_timestamps=True.
-  Chunks long audio to manage VRAM. Emits PROGRESS JSON to stderr.
-  Outputs JSON array of TranscriptSegment {start, end, text, words[]}.
-
-src/services/audioAnalyzer.ts
-  FFmpeg astats filter → per-window energy values.
-  Detects high-energy moments (laughter, applause, shouting).
-  Runs in parallel with transcription. Output: EnergyMap.json.
-
-src/services/segmenter.ts
-  Splits TranscriptSegment[] on silence gaps >300ms.
-  Outputs enriched Segment[] with duration, energy, energyType.
-
-src/services/fastFilter.ts
-  Pre-LLM filter. Scores segments on energy (0.5), viral keywords (0.3),
-  length 20-90s sweet spot (0.2). Drops low-energy/no-keyword segments.
-  Passes top 30 candidates to Scorer — avoids burning LLM budget on filler.
-
-src/services/llmService.ts
-  HTTP client to local Ollama server (default: localhost:11434).
-  Batch scoring with retry, deduplication, and fallback scores.
-  Timeouts: 10min first attempt, 5min retry. keep_alive: 30min.
-
-src/services/scorer.ts
-  Wraps LLMService. warmUp() pings Gemma before scoring batch.
-  scoreAll() sends enriched segments → returns ScoredSegment[] with
-  score (1-10) and reason string.
-
-src/services/clipPlanner.ts
-  Takes ScoredSegment[] → top-5 by score → expand each by context/payoff
-  → merge clips within 3s gap → deduplicate overlaps → normalize duration
-  to 45-180s range. Returns Clip[].
-
-src/services/subtitleService.ts
-  Generates ASS subtitle files with karaoke word highlighting.
-  Word timestamps from Whisper mapped to clip-relative time.
-  Chunks of 5 words per line. Overlap fix: clamps lineEnd to nextChunk.lineStart.
-  3 motion styles cycled by chunk index:
-    slide  — \move Y+28px → rest Y over 220ms
-    pop    — \fscx/y 120% → 100% over 280ms
-    slide-pop — combined 18px slide + 110% scale pulse
-
-src/services/videoCutter.ts
-  FFmpeg libx264 ultrafast CRF28. Burns ASS file via -vf ass= if present.
-  Cuts clips in parallel (Promise.all). Handles output path collisions.
-
-src/services/fillerDetector.ts
-  Scans word-level timestamps for: um, umm, uh, ah, er, hmm, hm.
-  Returns TimeInterval[] relative to clip start, padded ±50ms.
-
-src/services/silenceDetector.ts
-  Spawns FFmpeg silencedetect (noise=-35dB, duration=0.4s) on clip file.
-  Parses silence_start / silence_end from stderr. Returns TimeInterval[].
-
-src/services/editListBuilder.ts
-  Merges overlapping cut intervals → inverts to keep list.
-  100ms tail padding before each cut. Drops segments <300ms.
-
-src/services/audioCleanupService.ts
-  Orchestrates FillerDetector + SilenceDetector + EditListBuilder.
-  If nothing to cut: fs.copyFileSync (no re-encode).
-  If cuts needed: FFmpeg trim+setpts / atrim+asetpts per segment,
-  then concat=n=N:v=1:a=1 filter to stitch. Re-encodes libx264 ultrafast.
-
-src/services/renderer.ts
-  Final high-quality encode. Probes NVENC by running ffmpeg -f lavfi test.
-  h264_nvenc → libx264 fallback if nvcuda.dll missing or probe fails.
-  Accepts optional assPath → burns subtitles via -vf "ass=<path>".
-  Retries up to 2× on encode failure.
-
-
-================================================================================
-  PROCESSING MODES
-================================================================================
-
-  TURBO mode  (GPU present or ≥8 CPU cores, no thermal warning)
-    Whisper model : tiny
-    Chunk size    : 300s
-    Encoder       : h264_nvenc (GPU) or libx264 ultrafast
-    Target time   : ~2 minutes end-to-end
-
-  SILENT mode  (CPU-only, or thermal state serious/critical)
-    Whisper model : base  (more accurate, slower)
-    Chunk size    : 900s
-    Encoder       : libx264 ultrafast
-    Target time   : ~6 minutes end-to-end
-
-  Thermal override (macOS only):
-    kern.thermal_level ≥1 → SILENT, regardless of GPU availability.
-    This takes precedence over all other signals.
-
-
-================================================================================
-  MEMORY MANAGEMENT
-================================================================================
-
-  Model slot capacity:
-    Whisper : 1024 MB
-    Gemma   : 2048 MB
-    Llama   : 4096 MB  (reserved for future use)
-
-  Only one model occupies the slot at a time. Loading a new model
-  automatically evicts the current one. A 5-second OS settle delay is
-  inserted after Whisper unload before Gemma load to allow VRAM/page
-  file reclamation on constrained machines.
-
-  Gemma persist=true: skips unload during scoring batch to avoid
-  repeated VRAM swap-in latency across chunk iterations.
-
-
-================================================================================
-  OUTPUT ARTIFACTS
-================================================================================
-
+CLIPS OUTPUT ARTIFACTS
   output/<video_name>/
-    transcript.json        Raw Whisper output (all segments + word timestamps)
-    segments.json          Enriched segments with energy + energyType
-    EnergyMap.json         Per-window audio energy from FFmpeg astats
-    segmentScores.json     LLM scores (cached — reused on re-run if count matches)
-    plannedClips.json      Final clip time ranges selected by ClipPlanner
-    clipFiles.json         Paths of preview-quality cut clips
+    transcript.json          Whisper output (all segments + word timestamps)
+    segments.json            Enriched segments with energy + energyType
+    EnergyMap.json           Per-window audio energy (FFmpeg astats)
+    segmentScores.json       LLM scores (cached — reused if count matches)
+    plannedClips.json        Final clip time ranges from ClipPlanner
+    clipFiles.json           Paths of preview-quality cuts
     clips/
-      clip_N.ass           ASS karaoke subtitle file per clip
-      clip_N.mp4           Preview cut (libx264 ultrafast CRF28)
-      clip_N_clean.mp4     Preview after filler/silence removal
-    <jobId>_clip_N_output.mp4   Final render (NVENC or libx264)
-    <jobId>_clip_N_clean.mp4    Final render after audio cleanup (deliverable)
+      clip_N.ass             ASS karaoke subtitle file
+      clip_N.mp4             Preview cut (libx264 ultrafast CRF28)
+      clip_N_clean.mp4       Preview after filler/silence removal
+    <jobId>_clip_N_output.mp4   Final render
+    <jobId>_clip_N_clean.mp4    Final render + audio cleanup (deliverable)
+
+CLIPS API (server mode)
+  POST /api/jobs              Start pipeline job
+  GET  /api/jobs/:id          Poll job progress (0–100%, currentStep)
+  DEL  /api/jobs/:id          Cancel job (cooperative — checks at each stage)
+  GET  /api/clips/:videoId    List rendered clips for a video
+  GET  /api/stream?p=<path>   Range-request video streaming for playback
+
+CLIPS SERVICE REFERENCE
+  src/core/lifecycleController.ts   7-stage orchestrator; polls checkCancelled()
+  src/services/sysReporter.ts       OS/CPU/RAM/GPU detection; TURBO vs SILENT
+  src/services/jobManager.ts        In-memory job registry with UUID keys
+  src/services/modelManager.ts      Single-slot model eviction (per-job instance)
+  src/services/transcriptionService.ts  Spawns scripts/transcribe.py
+  scripts/transcribe.py             faster-whisper; word_timestamps=True
+  src/services/audioAnalyzer.ts     FFmpeg astats → EnergyMap.json
+  src/services/segmenter.ts         Silence-gap splitting of transcript
+  src/services/fastFilter.ts        Pre-LLM energy+keyword scoring
+  src/services/llmService.ts        HTTP client to Ollama (retry, dedup, timeout)
+  src/services/scorer.ts            Wraps LLMService; warm-up ping before batch
+  src/services/clipPlanner.ts       Top-K selection + context expansion + dedup
+  src/services/subtitleService.ts   ASS karaoke generator; 3 motion styles
+  src/services/videoCutter.ts       FFmpeg libx264 preview cuts (parallel)
+  src/services/fillerDetector.ts    Word-timestamp filler word scanner
+  src/services/silenceDetector.ts   FFmpeg silencedetect parser
+  src/services/editListBuilder.ts   Cut intervals → keep list inversion
+  src/services/audioCleanupService.ts   Orchestrates filler+silence removal
+  src/services/renderer.ts          Final encode; NVENC probe + libx264 fallback
+
+
+================================================================================
+  FEATURE 2 — VLOGS EDITOR
+================================================================================
+
+  Entry point: ui/src/pages/VlogEditor.tsx  (React UI)
+  HTTP API:    /api/vlogs/**  (vlogRoutes.ts)
+  Data store:  vlogs/<vlogId>/timeline.json  (file-based JSON, atomic write)
+
+  A scene-by-scene video composer. Each project holds an ordered list of
+  scenes. For each scene the user can:
+    1. Attach a video clip (local path or upload)
+    2. AI-generate a narration script (Gemma)
+    3. Synthesize a voiceover from the script (Kokoro TTS)
+    4. Optionally record or upload their own audio
+    5. Generate synced subtitles (Whisper on the audio track)
+    6. Render or quick-export the final vlog (FFmpeg)
+
+VLOG DATA MODEL  (src/core/vlogTypes.ts)
+
+  VlogProject {
+    id          : "vlog_<12-char hex>"
+    name        : string
+    status      : 'draft' | 'rendering' | 'complete' | 'failed'
+    createdAt   : ISO-8601
+    updatedAt   : ISO-8601
+    scenes      : VlogScene[]
+    outputFile  : string | null
+  }
+
+  VlogScene {
+    id              : "scene_<8-char hex>"
+    videoFile       : filename (relative to vlog's videos/ dir)
+    script          : narration text (empty until generated/written)
+    language        : BCP-47 code, default 'en-us'
+    audioTracks     : AudioTrack[]   (multiple tracks per scene)
+    activeAudioTrack: string | null  (id of the track used in render)
+    subtitleFile    : filename | null (relative to vlog's subtitles/ dir)
+    startTime       : number (seconds into the source video)
+    endTime         : number | null (null = full video)
+    trimStart       : number (additional trim from start)
+    trimEnd         : number | null
+    order           : integer (sort index within project)
+  }
+
+  AudioTrack {
+    id        : string
+    type      : 'ai' | 'user'
+    file      : filename (relative to vlog's audio/ dir)
+    label     : string (e.g. "AI (en-us · Kokoro)")
+    durationS : number | undefined
+    enabled   : boolean
+  }
+
+VLOG STORAGE LAYOUT
+
+  vlogs/
+    <vlogId>/
+      timeline.json          Full VlogProject state (atomic write via .tmp rename)
+      videos/
+        <original_filename>  Source clips copied/uploaded per scene
+      audio/
+        <trackId>.wav        Kokoro TTS output (WAV, 24kHz)
+        <trackId>_recorded.webm  Browser-recorded audio
+      subtitles/
+        <sceneId>.ass        Whisper-generated ASS karaoke file
+      rendered/
+        scene_<N>.mp4        Per-scene render intermediate
+        concat_list.txt      FFmpeg concat demuxer input list
+      <vlogId>_final.mp4     Full-quality render output
+      <vlogId>_export.mp4    Quick-export (stream-copy, no re-encode)
+
+VLOG PIPELINE FLOW — SCRIPT GENERATION
+
+  UI: ScriptPanel → user fills scene description textarea + picks style/words
+      → POST /api/vlogs/:vlogId/scenes/:sceneId/script
+           { prompt, style, maxWords }
+  Server: vlogRoutes.ts
+      → SharedModelManager.loadModel('Gemma')  (logs to console)
+      → ScriptService.generateScript()
+           POST http://127.0.0.1:11434/api/generate
+             model: gemma4:e2b
+             stream: false
+             options: { temperature: 0.85, top_p: 0.92, repeat_penalty: 1.1 }
+           AbortController safety: 600s (10 min)
+      → cleanScript() — strips markdown, stage directions, brackets
+      → SharedModelManager.unloadModel('Gemma')
+      → VlogService.updateScene() — persists script to timeline.json
+      → returns { script: "..." }
+  UI: script text appears in ScriptPanel textarea (elapsed timer shown)
+
+VLOG PIPELINE FLOW — VOICEOVER (TTS)
+
+  UI: user clicks "Generate Voice" in ScriptPanel
+      → POST /api/vlogs/:vlogId/scenes/:sceneId/audio/generate
+           { voice, language }
+  Server: vlogRoutes.ts
+      → TTSService.synthesize()
+           spawns: python scripts/tts.py --text "..." --language en-us
+                                          --voice af_heart --output <path>
+           tts.py routes to Kokoro ONNX engine (scripts/kokoro/)
+             kokoro-v1.0.onnx + voices-v1.0.bin
+           Progress lines emitted to stderr: PROGRESS {"percent": N}
+      → AudioService.probeDuration() — FFmpeg ffprobe on output WAV
+      → VlogService.addAudioTrack() + setActiveAudioTrack()
+      → returns updated VlogProject
+
+  Supported voices (Kokoro, English only):
+    Female US: af_heart, af_bella, af_sarah, af_sky, af_nova, af_alloy,
+               af_jessica, af_river
+    Male US:   am_adam, am_michael, am_echo, am_eric, am_liam, am_onyx
+    Female UK: bf_emma, bf_isabella, bf_alice, bf_lily
+    Male UK:   bm_george, bm_lewis, bm_daniel, bm_fable
+
+VLOG PIPELINE FLOW — SUBTITLES
+
+  Prerequisite: scene must have an active audio track
+  UI: user clicks "Generate Subtitles"
+      → POST /api/vlogs/:vlogId/scenes/:sceneId/subtitles
+  Server: vlogRoutes.ts
+      → SharedModelManager.loadModel('Whisper')
+      → TranscriptionService.transcribe(audioWavPath, { mode: 'TURBO' })
+           spawns faster-whisper; word_timestamps=True
+      → SharedModelManager.unloadModel('Whisper')
+      → SubtitleService.generateClipASS()
+           word-level timestamps → ASS karaoke cues
+           same 3 motion styles as clips: slide / pop-scale / slide+pop
+      → writes <sceneId>.ass to subtitles/ dir
+      → VlogService.updateScene() — stores subtitleFile filename
+      → returns { subtitleFile: "<sceneId>.ass" }
+
+VLOG PIPELINE FLOW — RENDER
+
+  Two render modes:
+
+  Full Render (POST /api/vlogs/:vlogId/render)
+    → fire-and-forget async (returns renderJobId immediately)
+    → VlogRenderer.renderVlog():
+         for each scene (sorted by order):
+           FFmpeg encode: video + optional active audio + optional ASS subtitles
+             if GPU available: h264_nvenc (probed at runtime)
+             else: libx264 ultrafast
+           Output: rendered/scene_<N>.mp4   (progress: 0→80%)
+         FFmpeg concat demuxer: join scene_*.mp4 → <vlogId>_final.mp4
+                                                   (progress: 85–100%)
+    → VlogService.updateProject(status='complete', outputFile=...)
+    → pipelineEvents emits 'vlog:step', 'vlog:complete', or 'vlog:error'
+       WebSocket pushes these to UI in real time
+
+  Quick Export (POST /api/vlogs/:vlogId/export)
+    → fire-and-forget async (returns exportJobId immediately)
+    → Per scene: stream-copy video (-c:v copy), re-encode audio to AAC
+       No subtitle burn-in. Faster (no re-encode of video frames).
+    → Concat via demuxer → <vlogId>_export.mp4
+    → Same WebSocket events as full render
+
+VLOG REAL-TIME EVENTS (WebSocket /ws)
+
+  vlog:step     { renderJobId, vlogId, phase, sceneIndex?, totalScenes?,
+                  progress, message }
+  vlog:complete { renderJobId, vlogId, outputFile }
+  vlog:error    { renderJobId, vlogId, error }
+
+  UI: useVlogSocket hook subscribes to these and updates render progress UI
+
+VLOG API REFERENCE
+
+  Projects
+    GET    /api/vlogs                              List all projects
+    POST   /api/vlogs                              Create project { name }
+    GET    /api/vlogs/:vlogId                      Get project
+    PATCH  /api/vlogs/:vlogId                      Update { name, status }
+    DELETE /api/vlogs/:vlogId                      Delete project + all files
+
+  Scenes
+    POST   /api/vlogs/:vlogId/scenes               Add scene by local path
+    POST   /api/vlogs/:vlogId/scenes/upload        Add scene via file upload
+    PATCH  /api/vlogs/:vlogId/scenes/:sceneId      Update scene fields
+    DELETE /api/vlogs/:vlogId/scenes/:sceneId      Remove scene + its files
+    POST   /api/vlogs/:vlogId/scenes/reorder       Reorder { order: [id,...] }
+
+  Script
+    POST   /api/vlogs/:vlogId/scenes/:sceneId/script
+           Body: { prompt, style, maxWords }
+           Generates via Gemma → saves to scene.script
+
+  Audio
+    POST   /api/vlogs/:vlogId/scenes/:sceneId/audio/generate
+           Body: { voice, language }  → Kokoro TTS synthesis
+    POST   /api/vlogs/:vlogId/scenes/:sceneId/audio/upload   (multipart)
+    POST   /api/vlogs/:vlogId/scenes/:sceneId/audio/record   (raw WebM body)
+    DELETE /api/vlogs/:vlogId/scenes/:sceneId/audio/:trackId
+    PATCH  /api/vlogs/:vlogId/scenes/:sceneId/audio/:trackId/activate
+
+  Subtitles
+    POST   /api/vlogs/:vlogId/scenes/:sceneId/subtitles
+           Whisper-transcribes active audio → generates .ass file
+
+  Render / Export
+    POST   /api/vlogs/:vlogId/render               Full render (async)
+    POST   /api/vlogs/:vlogId/export               Quick export (async)
+    GET    /api/vlogs/:vlogId/render/status        Poll { status, outputFile }
+    GET    /api/vlogs/:vlogId/download             Stream rendered file
+
+  Voices / Languages
+    GET    /api/vlogs/languages                    Supported language options
+    GET    /api/vlogs/voices                       Available Kokoro + Piper voices
+    GET    /api/vlogs/voices/status                Kokoro readiness check
+
+VLOG SERVICE REFERENCE
+  src/core/vlogTypes.ts         VlogProject, VlogScene, AudioTrack interfaces
+  src/server/vlogRoutes.ts      All HTTP routes; wires all services together
+  src/services/vlogService.ts   File-based CRUD; atomic write via .tmp rename
+  src/services/scriptService.ts Ollama/Gemma HTTP client; viral story prompt
+  src/services/ttsService.ts    Python TTS router; Kokoro ONNX engine
+  src/services/audioService.ts  FFmpeg ffprobe duration; track ID generator
+  src/services/vlogRenderer.ts  Per-scene FFmpeg encode + concat
+  src/services/sharedModelManager.ts  Shared single-slot model lock (server-wide)
+
+  scripts/tts.py                Python TTS router (Kokoro or Piper)
+  scripts/kokoro/               Kokoro ONNX model files
+    kokoro-v1.0.onnx
+    voices-v1.0.bin
+
+  ui/src/pages/VlogEditor.tsx   Main editor page; scene list + timeline
+  ui/src/pages/VlogLibrary.tsx  Project list / create / delete
+  ui/src/components/vlog/       Vlog-specific UI components
+    ScriptPanel.tsx             Script textarea, Gemma generate, style picker,
+                                live elapsed timer ("Gemma writing… 12s")
+  ui/src/hooks/useVlogSocket.ts WebSocket listener for render progress events
+
+
+================================================================================
+  SHARED INFRASTRUCTURE
+================================================================================
+
+SERVER  src/server/index.ts
+  Fastify HTTP server on port 3006, host '::'  (IPv6 all + IPv4-mapped)
+  requestTimeout: 0  — disabled to allow 10-min Gemma requests
+  connectionTimeout: 0
+  keepAliveTimeout: 650000ms  (longer than 600s Gemma safety net)
+  Serves React UI from ui/dist/ via @fastify/static
+  WebSocket at /ws — client registration via wsHandler.ts
+  Pipeline events (clips + vlogs) broadcast through pipelineEvents EventEmitter
+
+SHARED MODEL MANAGER  src/services/sharedModelManager.ts
+  Server-wide singleton (unlike per-job ModelManager used in CLI mode).
+  Both clips pipeline and vlogs editor share this instance.
+  Ensures only one model (Whisper or Gemma) is loaded at a time across all
+  concurrent requests — critical for 12–16GB RAM machines.
+  loadModel('Gemma') / unloadModel('Gemma') logged to console:
+    "Model Gemma loaded successfully (2048MB)."
+    "Model Gemma unloaded successfully."
+
+PROCESSING MODES
+  TURBO  (GPU present or ≥8 CPU cores, no thermal warning)
+    Whisper: tiny model, 300s chunks
+    Encoder: h264_nvenc (GPU) or libx264 ultrafast
+    Target:  ~2 min end-to-end
+
+  SILENT  (CPU-only, or macOS thermal state serious/critical)
+    Whisper: base model, 900s chunks
+    Encoder: libx264 ultrafast
+    Target:  ~6 min end-to-end
+
+  macOS thermal override:
+    kern.thermal_level ≥1 → SILENT regardless of GPU
+
+MEMORY MODEL
+  Whisper slot: 1024MB
+  Gemma slot:   2048MB
+  Llama slot:   4096MB (reserved)
+  One slot. Loading a model auto-evicts the previous one.
+  5s OS settle delay after Whisper unload before Gemma load.
 
 
 ================================================================================
@@ -269,19 +419,26 @@ src/services/renderer.ts
 ================================================================================
 
   Runtime
-    Node.js + TypeScript (ts-node, nodenext modules)
-    Python 3 (faster-whisper for transcription)
-    FFmpeg (encoding, silence detection, audio analysis, subtitle burn-in)
-    Ollama (local LLM server — serves Gemma-2b)
+    Node.js 24 + TypeScript (tsx, nodenext modules)
+    Python 3 (faster-whisper for transcription; Kokoro for TTS)
+    FFmpeg (encode, decode, concat, silence detect, audio analysis)
+    Ollama (local LLM server — serves Gemma via HTTP on localhost:11434)
 
   Node packages
+    fastify + @fastify/{cors,multipart,static,websocket}
     p-limit   — concurrency control for parallel clip rendering
+    uuid      — project and track ID generation
 
-  AI Models (all run locally, no API keys)
-    faster-whisper tiny / base   — speech-to-text with word timestamps
-    Gemma 2b (via Ollama)        — segment scoring / hook strength rating
+  Python packages
+    faster-whisper   — speech-to-text with word timestamps
+    kokoro-onnx      — TTS synthesis from scripts/kokoro/ model files
 
-  No cloud services. No telemetry. No internet required after setup.
+  AI Models (all run locally, no API keys required)
+    faster-whisper tiny / base   — transcription (clips + vlog subtitles)
+    Gemma 4 (gemma4:e2b via Ollama)  — segment scoring (clips) + scriptwriting (vlogs)
+    Kokoro v1.0 (ONNX)           — English TTS voiceover (vlogs)
+
+  No cloud services. No telemetry. No internet required after initial setup.
 
 
 ================================================================================
@@ -290,7 +447,7 @@ src/services/renderer.ts
 
   tsconfig.json uses "module": "nodenext".
   package.json has "type": "commonjs".
-  Imports inside src/ use explicit .js extensions (ts-node maps to .ts).
+  Imports inside src/ use explicit .js extensions (tsx maps to .ts at runtime).
 
   CRITICAL: Never commit compiled .js/.d.ts/.js.map files into src/.
   Stale compiled files shadow live .ts sources and silently bypass new code.

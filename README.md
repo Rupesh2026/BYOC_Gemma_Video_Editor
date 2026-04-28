@@ -351,5 +351,4 @@ cd ui && npm run build
 ---
 
 ## License
-
-ISC — see [LICENSE](LICENSE).
+MIT 

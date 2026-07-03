@@ -8,8 +8,11 @@ export class ModelManager {
     ['Llama', 4096],   // MB
   ]);
 
-  async loadModel(name: string, persist: boolean = false): Promise<void> {
-    console.log(`Loading model ${name}${persist ? ' (Persistent Mode)' : ''}...`);
+  // Records which model slot is active and enforces the single-model-at-a-time
+  // constraint. Actual loading is done by TranscriptionService (Whisper via
+  // Python subprocess) and LLMService (Gemma via Ollama HTTP).
+  loadModel(name: string, persist: boolean = false): void {
+    console.log(`Activating model slot: ${name}${persist ? ' (persistent)' : ''}`);
 
     const memoryUsage = this.models.get(name);
     if (!memoryUsage) {
@@ -17,41 +20,27 @@ export class ModelManager {
     }
 
     if (this.loadedModel && this.loadedModel.name !== name) {
-      console.log(`Currently loaded model ${this.loadedModel.name} must be unloaded first.`);
-      await this.unloadModel(this.loadedModel.name);
+      console.log(`Releasing model slot: ${this.loadedModel.name}`);
+      this.unloadModel(this.loadedModel.name);
     }
 
-    // Simulate async loading time
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-
-    this.loadedModel = {
-      name,
-      isLoaded: true,
-      memoryUsage,
-      persist,
-    };
-
-    console.log(`Model ${name} loaded successfully (${memoryUsage}MB).`);
+    this.loadedModel = { name, isLoaded: true, memoryUsage, persist };
+    console.log(`Model slot active: ${name} (${memoryUsage}MB reserved)`);
   }
 
-  async unloadModel(name: string): Promise<void> {
+  unloadModel(name: string): void {
     if (!this.loadedModel || this.loadedModel.name !== name) {
-      console.log(`Model ${name} is not currently loaded.`);
+      console.log(`Model slot ${name} is not active — nothing to release.`);
       return;
     }
 
     if (this.loadedModel.persist) {
-      console.log(`Model ${name} is in persistence mode. Skipping unload to avoid VRAM swap-in latency.`);
+      console.log(`Model ${name} is persistent — keeping slot to avoid VRAM swap-in latency.`);
       return;
     }
 
-    console.log(`Unloading model ${name}...`);
-
-    // Simulate async unloading time
-    await new Promise((resolve) => setTimeout(resolve, 500));
-
     this.loadedModel = null;
-    console.log(`Model ${name} unloaded successfully.`);
+    console.log(`Model slot released: ${name}`);
   }
 
   getLoadedModel(): Model | null {

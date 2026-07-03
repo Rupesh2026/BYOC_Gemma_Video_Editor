@@ -102,7 +102,7 @@ export class LifecycleController {
 
           if (this.checkCancelled(jobId)) return;
           await this.step(jobId, 'Loading Whisper for transcription', 10);
-          await this.modelManager.loadModel('Whisper');
+          this.modelManager.loadModel('Whisper');
 
           if (this.checkCancelled(jobId)) return;
           await this.step(jobId, 'Transcribing audio and analyzing energy...', 30);
@@ -129,7 +129,7 @@ export class LifecycleController {
 
           if (this.checkCancelled(jobId)) return;
           await this.step(jobId, 'Unloading Whisper', 42);
-          await this.modelManager.unloadModel('Whisper');
+          this.modelManager.unloadModel('Whisper');
 
           console.log(`[Lifecycle] Settling memory for 5 seconds...`);
           await new Promise(resolve => setTimeout(resolve, 5000));
@@ -172,7 +172,7 @@ export class LifecycleController {
         if (!scoredFromCache) {
           if (this.checkCancelled(jobId)) return;
           await this.step(jobId, 'Loading Gemma for scoring', 50);
-          await this.modelManager.loadModel('Gemma', true);
+          this.modelManager.loadModel('Gemma', true);
           await this.scorer.warmUp();
 
           if (this.checkCancelled(jobId)) return;
@@ -191,7 +191,7 @@ export class LifecycleController {
           fs.writeFileSync(segmentScoresPath, JSON.stringify(segmentScores, null, 2));
 
           await this.step(jobId, 'Unloading Gemma', 90);
-          await this.modelManager.unloadModel('Gemma');
+          this.modelManager.unloadModel('Gemma');
         }
 
         this.jobManager.updateJob(jobId, {
@@ -321,7 +321,6 @@ export class LifecycleController {
     console.log(`[Step Update] ${stepName} - ${progress}%`);
     this.jobManager.updateJob(jobId, { currentStep: stepName, progress });
     pipelineEvents.emit('job:step', { jobId, step: stepName, progress, timings: this.stepTimings });
-    await this.simulateWork(500);
   }
 
   private printTimingTable(): void {
@@ -353,7 +352,4 @@ export class LifecycleController {
     return false;
   }
 
-  private simulateWork(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
 }
